@@ -67,6 +67,31 @@
         </label>
       </fieldset>
 
+      <fieldset>
+        <legend>Anki 同步</legend>
+
+        <label class="field">
+          AnkiWeb 用户名
+          <input
+            data-testid="anki-username"
+            type="text"
+            v-model="config.anki.username"
+            placeholder="AnkiWeb 账号（邮箱）"
+          />
+        </label>
+
+        <label class="field">
+          AnkiWeb 密码
+          <input
+            data-testid="anki-password"
+            type="password"
+            v-model="config.anki.password"
+            placeholder="AnkiWeb 密码"
+          />
+        </label>
+        <p v-if="config.anki.password === MASKED_PASSWORD" class="field-hint">密码已设置（显示为掩码）。不修改则保持原密码。</p>
+      </fieldset>
+
       <button type="submit" :disabled="saving">
         {{ saving ? "保存中..." : "保存" }}
       </button>
@@ -96,6 +121,7 @@ import { ref, onMounted } from "vue";
 import { getConfig, updateConfig } from "@/api/progress";
 import { getAuthStatus, authSetup, authLogin, setToken, clearToken, getToken, authChangePassword } from "@/api/auth";
 import type { AppConfig } from "@/api/types";
+import { MASKED_PASSWORD } from "@/api/types";
 
 const config = ref<AppConfig | null>(null);
 const loading = ref(false);
@@ -245,6 +271,12 @@ legend {
   height: 1.2rem;
   margin-right: 0.5rem;
   vertical-align: middle;
+}
+
+.field-hint {
+  color: #888;
+  font-size: 0.85rem;
+  margin: 0 0 0.5rem;
 }
 
 button[type="submit"] {

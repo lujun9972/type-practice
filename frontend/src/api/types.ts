@@ -31,11 +31,20 @@ export interface LlmConfig {
   model: string;
 }
 
+export interface AnkiConfig {
+  username: string;
+  password: string;
+}
+
+/** Sentinel returned by GET /api/config instead of the stored AnkiWeb password. */
+export const MASKED_PASSWORD = "__MASKED__";
+
 export interface AppConfig {
   skipPunctuation: boolean;
   skipLimit: number;
   typingMode: "typing" | "pinyin";
   llm: LlmConfig;
+  anki: AnkiConfig;
 }
 
 export interface SegmentResult {

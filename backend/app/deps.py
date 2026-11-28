@@ -37,6 +37,10 @@ CONFIG_DEFAULTS = {
         "apiKey": "",
         "model": os.environ.get("LLM_MODEL", "deepseek-v4-flash"),
     },
+    "anki": {
+        "username": "",
+        "password": "",
+    },
 }
 
 

@@ -542,6 +542,92 @@ class TestConfig:
         assert response.json()["skipLimit"] == 10
 
 
+class TestAnkiConfig:
+    """AnkiWeb credentials — masked GET + sentinel/empty preservation on PUT."""
+
+    MASKED = "__MASKED__"
+
+    def _save_anki(self, username="parent", password="secret-pass"):
+        return client.put(
+            "/api/config",
+            json={"anki": {"username": username, "password": password}},
+        )
+
+    def _stored_config(self, tmp_path):
+        import json
+
+        with open(tmp_path / "config.json", encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_get_returns_masked_password_when_set(self, tmp_path):
+        self._save_anki(password="secret-pass")
+        response = client.get("/api/config")
+        body = response.json()
+        assert body["anki"]["password"] == self.MASKED
+        assert "secret-pass" not in response.text
+
+    def test_get_returns_empty_password_when_unset(self):
+        client.get("/api/config")  # ensure defaults
+        body = client.get("/api/config").json()
+        assert body["anki"]["username"] == ""
+        assert body["anki"]["password"] == ""
+
+    def test_put_with_sentinel_keeps_stored_password(self, tmp_path):
+        self._save_anki(password="secret-pass")
+        client.put(
+            "/api/config",
+            json={"anki": {"username": "parent", "password": self.MASKED}},
+        )
+        assert self._stored_config(tmp_path)["anki"]["password"] == "secret-pass"
+
+    def test_put_with_empty_password_keeps_stored_password(self, tmp_path):
+        self._save_anki(password="secret-pass")
+        client.put(
+            "/api/config",
+            json={"anki": {"username": "parent", "password": ""}},
+        )
+        assert self._stored_config(tmp_path)["anki"]["password"] == "secret-pass"
+
+    def test_put_with_new_plaintext_overwrites(self, tmp_path):
+        self._save_anki(password="secret-pass")
+        client.put(
+            "/api/config",
+            json={"anki": {"username": "parent", "password": "new-secret"}},
+        )
+        assert self._stored_config(tmp_path)["anki"]["password"] == "new-secret"
+
+    def test_put_other_fields_preserves_password(self, tmp_path):
+        self._save_anki(password="secret-pass")
+        client.put(
+            "/api/config",
+            json={
+                "skipLimit": 7,
+                "llm": {"baseUrl": "https://x.com", "apiKey": "sk-x", "model": "m"},
+                "anki": {"username": "parent", "password": self.MASKED},
+            },
+        )
+        stored = self._stored_config(tmp_path)
+        assert stored["anki"]["password"] == "secret-pass"
+        assert stored["skipLimit"] == 7
+        assert stored["llm"]["model"] == "m"
+
+    def test_username_always_updated(self, tmp_path):
+        self._save_anki(username="old-user", password="secret-pass")
+        client.put(
+            "/api/config",
+            json={"anki": {"username": "new-user", "password": self.MASKED}},
+        )
+        stored = self._stored_config(tmp_path)
+        assert stored["anki"]["username"] == "new-user"
+        assert stored["anki"]["password"] == "secret-pass"
+
+    def test_put_response_masks_password(self):
+        response = self._save_anki(password="secret-pass")
+        body = response.json()
+        assert body["anki"]["password"] == self.MASKED
+        assert "secret-pass" not in response.text
+
+
 class TestFetchTopic:
     """POST /api/fetch/topic — LLM content generation."""
 

@@ -14,6 +14,10 @@ from app.subtitle_parser import parse_subtitle
 
 router = APIRouter(tags=["materials"])
 
+# Sentinel returned instead of the stored AnkiWeb password; submitting it
+# (or an empty password) preserves the stored one.
+MASKED_PASSWORD = "__MASKED__"
+
 # ── Pydantic models ────────────────────────────────────
 
 class LlmConfig(BaseModel):
@@ -22,11 +26,17 @@ class LlmConfig(BaseModel):
     model: str = ""
 
 
+class AnkiConfig(BaseModel):
+    username: str = ""
+    password: str = ""
+
+
 class ConfigUpdate(BaseModel):
     skipPunctuation: bool = True
     skipLimit: int = 3
     typingMode: Literal["typing", "pinyin"] = "typing"
     llm: LlmConfig = LlmConfig()
+    anki: AnkiConfig = AnkiConfig()
 
 
 class MaterialCreate(BaseModel):
@@ -38,16 +48,30 @@ class MaterialCreate(BaseModel):
 
 # ── Config endpoints ───────────────────────────────────
 
+def _mask_password(config: dict) -> dict:
+    """Return a copy of ``config`` with the AnkiWeb password masked."""
+    masked = {**config}
+    anki = {**masked.get("anki", {})}
+    if anki.get("password"):
+        anki["password"] = MASKED_PASSWORD
+    masked["anki"] = anki
+    return masked
+
+
 @router.get("/api/config")
 def get_config():
-    return load_config()
+    return _mask_password(load_config())
 
 
 @router.put("/api/config")
 def update_config(payload: ConfigUpdate):
+    stored = load_config()
     config = payload.model_dump()
+    submitted = config["anki"]["password"]
+    if submitted == MASKED_PASSWORD or submitted == "":
+        config["anki"]["password"] = stored.get("anki", {}).get("password", "")
     save_config(config)
-    return config
+    return _mask_password(config)
 
 
 # ── Split preview ──────────────────────────────────────

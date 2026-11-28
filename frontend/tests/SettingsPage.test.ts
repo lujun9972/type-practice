@@ -32,6 +32,10 @@ const DEFAULT_CONFIG: AppConfig = {
     apiKey: "",
     model: "deepseek-v4-flash",
   },
+  anki: {
+    username: "",
+    password: "",
+  },
 };
 
 async function mountSettings() {
@@ -98,6 +102,58 @@ describe("SettingsPage", () => {
     await flushPromises();
 
     expect(wrapper.find(".error-banner").text()).toContain("保存失败");
+  });
+});
+
+describe("SettingsPage — Anki sync", () => {
+  const MASKED = "__MASKED__";
+  const ANKI_CONFIG: AppConfig = {
+    ...DEFAULT_CONFIG,
+    anki: { username: "parent", password: MASKED },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getToken).mockReturnValue("existing-token");
+  });
+
+  it("displays anki username and masked password", async () => {
+    vi.mocked(getConfig).mockResolvedValue(ANKI_CONFIG);
+    const wrapper = await mountSettings();
+
+    const username = wrapper.find('[data-testid="anki-username"]');
+    const password = wrapper.find('[data-testid="anki-password"]');
+    expect(username.exists()).toBe(true);
+    expect((username.element as HTMLInputElement).value).toBe("parent");
+    expect(password.attributes("type")).toBe("password");
+    expect((password.element as HTMLInputElement).value).toBe(MASKED);
+  });
+
+  it("saves anki credentials unchanged when not modified", async () => {
+    vi.mocked(getConfig).mockResolvedValue(ANKI_CONFIG);
+    vi.mocked(updateConfig).mockResolvedValue(ANKI_CONFIG);
+    const wrapper = await mountSettings();
+
+    await wrapper.find("form.settings-form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateConfig).toHaveBeenCalledOnce();
+    const savedArg = vi.mocked(updateConfig).mock.calls[0][0];
+    expect(savedArg.anki).toEqual({ username: "parent", password: MASKED });
+  });
+
+  it("sends new plaintext when password field is edited", async () => {
+    vi.mocked(getConfig).mockResolvedValue(ANKI_CONFIG);
+    vi.mocked(updateConfig).mockResolvedValue(ANKI_CONFIG);
+    const wrapper = await mountSettings();
+
+    await wrapper.find('[data-testid="anki-password"]').setValue("brand-new-pass");
+    await wrapper.find('[data-testid="anki-username"]').setValue("new-user");
+    await wrapper.find("form.settings-form").trigger("submit.prevent");
+    await flushPromises();
+
+    const savedArg = vi.mocked(updateConfig).mock.calls[0][0];
+    expect(savedArg.anki).toEqual({ username: "new-user", password: "brand-new-pass" });
   });
 });
 
