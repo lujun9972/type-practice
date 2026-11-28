@@ -13,3 +13,11 @@
 - [ ] API 测试全部使用 fake gateway；重依赖 anki 库与网络被隔离在 gateway 之后
 - [ ] real gateway 锁定 anki 2.1.58；在目标部署机（aarch64 / py3.10 / glibc 2.35）实机安装 wheel 验证通过，结果记录到本票 Comments
 - [ ] 同步只拉 collection，不做 media sync
+
+## Comments
+
+### 2026-11-28 运维验证结果（agent 执行）
+
+- 本机（py3.14）：临时 venv 安装 `anki==2.1.58` 成功，`anki.sync` import OK；真实 Rust sync 路径冒烟——dummy 凭据登录被 AnkiWeb 正确拒绝并转为 `AnkiGatewayError`
+- 目标部署机 orangepi@192.168.31.25（aarch64 / Ubuntu 22.04 / py3.10 / glibc 2.35）：免密可达，远端临时 venv 安装 `anki==2.1.58` 成功、import 验证通过，验证后已清理
+- 注意：dev 环境当前装有 anki 26.09.4（与锁定版本不同代），部署时须确保 venv 从 pyproject.lock 安装（2.1.58）；real gateway 懒 import，dev/测试无需 anki 库

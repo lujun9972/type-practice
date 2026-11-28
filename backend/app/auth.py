@@ -43,6 +43,8 @@ _PROTECTED_PREFIXES = (
     ("PUT", "/api/auth/password"),
     ("POST", "/api/materials/import"),
     ("POST", "/api/materials/import/resolve"),
+    ("POST", "/api/anki"),
+    ("GET", "/api/anki"),
 )
 
 

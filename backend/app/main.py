@@ -14,6 +14,7 @@ from app.materials import router as materials_router
 from app.import_export import router as import_export_router
 from app.progress import router as progress_router
 from app.content_fetch import router as content_fetch_router
+from app.anki.router import router as anki_router
 
 from app.deps import (
     set_store as _deps_set_store,
@@ -37,6 +38,7 @@ app.include_router(materials_router)
 app.include_router(import_export_router)
 app.include_router(progress_router)
 app.include_router(content_fetch_router)
+app.include_router(anki_router)
 
 
 # ── Health check ───────────────────────────────────────

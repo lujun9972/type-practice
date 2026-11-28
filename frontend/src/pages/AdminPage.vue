@@ -191,6 +191,9 @@
       </div>
     </div>
 
+    <!-- Anki sync panel -->
+    <AnkiPanel @error="(msg: string) => { error = handleAuthError(msg) }" />
+
     <!-- Create form -->
     <h2>添加素材</h2>
     <div class="create-mode-toggle">
@@ -274,6 +277,7 @@ import AuthGate from "@/components/admin/AuthGate.vue";
 import TextMaterialForm from "@/components/admin/TextMaterialForm.vue";
 import VideoMaterialForm from "@/components/admin/VideoMaterialForm.vue";
 import MaterialPreview from "@/components/admin/MaterialPreview.vue";
+import AnkiPanel from "@/components/admin/AnkiPanel.vue";
 
 const materials = ref<Material[]>([]);
 const loading = ref(false);

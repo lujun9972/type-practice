@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
+from app.anki.gateway import AnkiGateway
 from app.stats import StatsStore
 from app.store import MaterialStore
 
@@ -24,6 +25,7 @@ _video_dir: Path = DATA_DIR / "videos"
 # ── Singletons (lazily created) ────────────────────────
 _store_instance: Optional[MaterialStore] = None
 _stats_instance: Optional[StatsStore] = None
+_anki_gateway_instance: Optional[AnkiGateway] = None
 
 # ── Config defaults ────────────────────────────────────
 import os
@@ -96,6 +98,20 @@ def get_stats_store() -> StatsStore:
 def set_stats_store(store: StatsStore) -> None:
     global _stats_instance
     _stats_instance = store
+
+
+def get_anki_gateway() -> AnkiGateway:
+    global _anki_gateway_instance
+    if _anki_gateway_instance is None:
+        from app.anki.real import RealAnkiGateway
+
+        _anki_gateway_instance = RealAnkiGateway()
+    return _anki_gateway_instance
+
+
+def set_anki_gateway(gateway: AnkiGateway) -> None:
+    global _anki_gateway_instance
+    _anki_gateway_instance = gateway
 
 
 def get_config_path() -> Path:

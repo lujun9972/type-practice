@@ -32,6 +32,24 @@ vi.mock("@/api/import_export", () => ({
   importResolve: vi.fn(),
 }));
 
+vi.mock("@/api/anki", () => ({
+  triggerAnkiSync: vi.fn(),
+  getAnkiSyncStatus: vi.fn(),
+  getAnkiDecks: vi.fn(),
+}));
+
+vi.mock("@/api/progress", () => ({
+  getConfig: vi.fn(() =>
+    Promise.resolve({
+      skipPunctuation: true,
+      skipLimit: 3,
+      typingMode: "typing",
+      llm: { baseUrl: "", apiKey: "", model: "" },
+      anki: { username: "parent", password: "__MASKED__" },
+    }),
+  ),
+}));
+
 import { listMaterials, createMaterial, deleteMaterial, previewSegments, getMaterial, updateMaterial, fetchUrl, fetchTopic } from "@/api/materials";
 import { getAuthStatus, authSetup, authLogin, setToken, getToken } from "@/api/auth";
 import { exportMaterials, importMaterials, importResolve } from "@/api/import_export";
