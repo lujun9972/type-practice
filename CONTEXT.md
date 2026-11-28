@@ -9,12 +9,24 @@
 _Avoid_: 行、段落、句子
 
 **Material**:
-一篇完整的打字练习素材，由多个 Segment 和可选的图片组成。来源包括素材库、URL 抓取、LLM 生成和视频字幕。
+一篇完整的打字练习素材，由多个 Segment 和可选的图片组成。来源包括素材库、URL 抓取、LLM 生成、视频字幕和 Anki 牌组。
 _Avoid_: 文章、内容、题目
 
 **Video Material**:
 一种特殊的 Material，由视频文件和字幕文件组成。字幕解析为带时间戳的 Segment，用户打字驱动视频逐句播放。在 Material Library 中与文本 Material 混合展示，共享同一套 Progress、XP 和导入导出机制。
 _Avoid_: 视频素材、视频模式
+
+**Anki Material**:
+一种 Material 来源：家长在管理页勾选 Anki 牌组导入生成，标题为完整牌组路径。一张卡片对应一个或多个 Segment，打字文本与 Caption 按卡片类型从卡字段中显式配置；图片与音频剥离，卡片自带注音保留、供 Hint 优先使用。
+_Avoid_: 复习卡组、卡组素材
+
+**Caption（题注）**:
+显示在待打文本上方的可选上下文，来自同一卡片中配置的另一字段（如唐诗的"标题·作者"、英文句的中译）。仅作展示，不构成需要回答的问题。与 Hint 无关：Hint 是打字过程中的拼音/字母辅助。
+_Avoid_: 提示面、题面、Front、提示文本
+
+**Anki 同步 (Anki Sync)**:
+后端从 AnkiWeb 拉取孩子的 Anki 卡库，按勾选刷新对应 Anki Material 的过程。手动触发，定时为后续增强。按卡片稳定身份增量对齐：新增卡片追加 Segment，变更卡片仅重置其进度，删除卡片移除其 Segment，未变动卡片的进度保留。
+_Avoid_: 导入（指管理页上传文件）、复习
 
 **Material Library**:
 预置的 Material 集合，通过管理页面添加和维护。支持查看详情、编辑、URL 抓取和 AI 生成。
@@ -83,6 +95,14 @@ _Avoid_: 时长目标、时间任务
 - 删除 Video Material 时同时删除磁盘上的视频文件
 - 导出时只导出字幕元数据，不包含视频文件；导入时需重新上传视频
 
+### Anki Material 关系
+
+- 家长在管理页勾选牌组（含子牌组展平）导入为 **Anki Material**，标题取完整牌组路径，不转换为标签
+- 每种卡片类型可配置两项：打字文本字段、可选的 **Caption** 字段；表单以启发式默认值预填
+- 取消勾选牌组时 Material 隐藏，Progress 保留；重新勾选后恢复
+- **Anki Material** 与其他来源 Material 共享同一套 Progress、XP、Hint、Skip 机制
+- 打字练习**不产生评分回写**：Anki 的复习调度与本产品无关，Anki 仅作为卡片编辑器与内容源
+
 ## Example dialogue
 
 > **Dev:** "用户输入了一个 Minecraft 的 URL，抓取下来的内容有 5000 字和 20 张图片，怎么变成 Segment？"
@@ -108,3 +128,5 @@ _Avoid_: 时长目标、时间任务
 - Video Material 与文本 Material 是否是不同概念——已明确：是同一概念的不同来源，统一在 Material 模型下。
 - XP Goal 与 Time Goal 能否同一天并存——已明确：互斥，同一天只激活一种，但可切换并保留累积。
 - 练习时间怎么算——已明确：已完成 Segment 的 timeMs 累加，非墙钟时间。
+- "Anki 打字是否算复习"——已明确：不算。Anki Material 仅是照打素材，无评分、无回写、无到期概念。
+- "卡片上方那行上下文叫什么"——已明确：**Caption**，与打字辅助 Hint 是两个概念。
