@@ -20,11 +20,13 @@ vi.mock("@/api/auth", () => ({
 }));
 
 import { getConfig, updateConfig } from "@/api/progress";
+import type { AppConfig } from "@/api/types";
 import { getAuthStatus, authLogin, setToken, getToken, authChangePassword } from "@/api/auth";
 
-const DEFAULT_CONFIG = {
+const DEFAULT_CONFIG: AppConfig = {
   skipPunctuation: true,
   skipLimit: 3,
+  typingMode: "typing",
   llm: {
     baseUrl: "https://api.deepseek.com",
     apiKey: "",

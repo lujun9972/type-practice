@@ -268,7 +268,7 @@ import {
   importResolve,
 } from "@/api/import_export";
 import { getToken, clearToken } from "@/api/auth";
-import type { Material, ExportRequest, ImportConflict } from "@/api/types";
+import type { Material, ExportRequest, ImportConflict, Segment } from "@/api/types";
 import MaterialBrowser from "@/components/MaterialBrowser.vue";
 import AuthGate from "@/components/admin/AuthGate.vue";
 import TextMaterialForm from "@/components/admin/TextMaterialForm.vue";
@@ -362,7 +362,7 @@ async function onSaveEdit() {
   try {
     loading.value = true;
     error.value = "";
-    const payload: Record<string, unknown> = {
+    const payload: { title: string; tags: string; content: string; segments?: Segment[] } = {
       title: editForm.title,
       tags: editForm.tags,
       content: editForm.content,

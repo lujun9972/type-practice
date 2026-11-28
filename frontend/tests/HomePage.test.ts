@@ -9,9 +9,9 @@ vi.mock("@/api/stats", () => ({
   useRepair: vi.fn(),
 }));
 
-import { getStats, setDailyGoal } from "@/api/stats";
+import { getStats, setDailyGoal, type Stats } from "@/api/stats";
 
-const MOCK_STATS = {
+const MOCK_STATS: Stats = {
   totalXp: 600,
   level: 2,
   title: "打字学徒",
@@ -20,11 +20,11 @@ const MOCK_STATS = {
   todayTarget: null,
   todayEarned: 0,
   todayCompleted: false,
-  goalType: null as string | null,
+  goalType: null,
   todayTimeEarned: 0,
 };
 
-async function mountHome(stats = MOCK_STATS) {
+async function mountHome(stats: Partial<Stats> = {}) {
   vi.mocked(getStats).mockResolvedValue({ ...MOCK_STATS, ...stats });
   const router = createRouter({
     history: createMemoryHistory(),

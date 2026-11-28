@@ -1,10 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive } from "vue";
-import {
-  createMaterial,
-  previewSegments as previewSplit,
-  getToken,
-} from "@/api/materials";
+import { createMaterial, previewSegments as previewSplit } from "@/api/materials";
+import { getToken } from "@/api/auth";
 import type { Segment } from "@/api/types";
 
 const form = reactive({ title: "", tags: "", content: "" });

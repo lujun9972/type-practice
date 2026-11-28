@@ -18,7 +18,7 @@
         <div v-if="node.type === 'text'" class="segment-wrapper">
           <TypingSegment
             ref="segmentRefs"
-            :text="node.content"
+            :text="node.content ?? ''"
             :mode="mode"
             @complete="onSegmentComplete(textIndexOf(node))"
           />

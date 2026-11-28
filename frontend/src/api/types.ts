@@ -42,6 +42,7 @@ export interface SegmentResult {
   index: number;
   accuracy: number;
   timeMs: number;
+  correctChars: number;
 }
 
 export interface Progress {
