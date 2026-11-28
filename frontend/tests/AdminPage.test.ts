@@ -36,6 +36,8 @@ vi.mock("@/api/anki", () => ({
   triggerAnkiSync: vi.fn(),
   getAnkiSyncStatus: vi.fn(),
   getAnkiDecks: vi.fn(),
+  getImportPreview: vi.fn(),
+  importDeck: vi.fn(),
 }));
 
 vi.mock("@/api/progress", () => ({
@@ -813,5 +815,58 @@ describe("AdminPage — import", () => {
 
     expect(importResolve).toHaveBeenCalledWith("test-upload-id", [{ index: 0, action: "keep_local" }]);
     expect(wrapper.find(".import-summary").text()).toContain("1 条跳过");
+  });
+});
+
+describe("AdminPage — anki material detail", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getToken).mockReturnValue("existing-token");
+  });
+
+  function ankiMaterial(): Material {
+    // Mirrors the backend payload: no content key, source/deckId set.
+    const mat = {
+      id: "anki1",
+      title: "默认",
+      tags: [],
+      segments: [
+        { type: "text", content: "今天天气很好。", caption: "第三课", noteId: 101, fingerprint: "ab" },
+      ],
+      source: "anki",
+      deckId: 1,
+      fieldConfig: { 中文句子: { typingField: "句子", captionField: "题目" } },
+    };
+    return mat as unknown as Material;
+  }
+
+  it("anki detail shows Anki badge and segments, hides edit, keeps delete", async () => {
+    vi.mocked(listMaterials).mockResolvedValue([ankiMaterial()]);
+    const wrapper = await mountAdmin();
+
+    await wrapper.find(".material-card").trigger("click");
+    await flushPromises();
+
+    const detail = wrapper.find(".detail-view");
+    expect(detail.exists()).toBe(true);
+    expect(detail.text()).toContain("默认");
+    expect(wrapper.find(".anki-badge").exists()).toBe(true);
+    expect(detail.text()).toContain("今天天气很好。");
+    expect(detail.text()).toContain("第三课");
+    // Content comes from Anki — editing is meaningless, entrance hidden.
+    expect(wrapper.find(".btn-edit").exists()).toBe(false);
+    // Delete stays available.
+    expect(wrapper.find(".btn-delete").exists()).toBe(true);
+  });
+
+  it("regular material detail still shows the edit button", async () => {
+    vi.mocked(listMaterials).mockResolvedValue(MOCK_MATERIALS);
+    const wrapper = await mountAdmin();
+
+    await wrapper.find(".material-card").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find(".anki-badge").exists()).toBe(false);
+    expect(wrapper.find(".btn-edit").exists()).toBe(true);
   });
 });

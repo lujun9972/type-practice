@@ -33,10 +33,20 @@ class AnkiGateway(ABC):
 
     @abstractmethod
     def list_decks(self) -> list[dict]:
-        """Return all decks as ``[{"name": "A::B", "cardCount": int}, ...]``.
+        """Return all decks as ``[{"deckId": int, "name": "A::B", "cardCount": int}, ...]``.
 
         ``name`` is the full deck path (``::``-separated), including
-        intermediate parent decks.
+        intermediate parent decks. ``deckId`` is the stable Anki deck
+        identity — imported materials key on it.
+        """
+
+    @abstractmethod
+    def get_model_fields(self, deck_name: str) -> list[dict]:
+        """Return note types involved in ``deck_name``'s subtree, flattened.
+
+        Each element: ``{"modelName": str, "fieldNames": [str]}`` —
+        field names in schema order. Read from the synced collection's
+        schema (no note values involved).
         """
 
     @abstractmethod

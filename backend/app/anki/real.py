@@ -79,7 +79,9 @@ class RealAnkiGateway(AnkiGateway):
             count = col.db.scalar(
                 f"select count() from cards where did in ({id_list})"
             )
-            result.append({"name": deck.name, "cardCount": int(count or 0)})
+            result.append(
+                {"deckId": deck.id, "name": deck.name, "cardCount": int(count or 0)}
+            )
         return result
 
     def get_notes(self, deck_name: str) -> list[dict]:
@@ -110,6 +112,32 @@ class RealAnkiGateway(AnkiGateway):
                 }
             )
         return notes
+
+    def get_model_fields(self, deck_name: str) -> list[dict]:
+        col = self._require_collection()
+        deck_ids = [
+            d.id
+            for d in col.decks.all_names_and_ids(include_filtered=False)
+            if d.name == deck_name or d.name.startswith(deck_name + "::")
+        ]
+        if not deck_ids:
+            raise AnkiGatewayError(f"牌组不存在：{deck_name}")
+        id_list = ",".join(map(str, deck_ids))
+        mids = col.db.list(
+            f"select distinct mid from notes where id in "
+            f"(select nid from cards where did in ({id_list})) order by mid"
+        )
+        result = []
+        for mid in mids:
+            model = col.models.get(mid)
+            if model:
+                result.append(
+                    {
+                        "modelName": model["name"],
+                        "fieldNames": [f["name"] for f in model["flds"]],
+                    }
+                )
+        return result
 
     def _require_collection(self):
         if self._col is None:

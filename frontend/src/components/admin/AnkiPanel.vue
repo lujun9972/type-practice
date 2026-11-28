@@ -5,14 +5,18 @@ import {
   triggerAnkiSync,
   getAnkiSyncStatus,
   getAnkiDecks,
+  getImportPreview,
+  importDeck,
   type AnkiSyncStatus,
   type AnkiDeck,
+  type AnkiImportPreviewModel,
 } from "@/api/anki";
 import { clearToken } from "@/api/auth";
-import { MASKED_PASSWORD } from "@/api/types";
+import { MASKED_PASSWORD, type AnkiFieldConfigItem } from "@/api/types";
 
 const emit = defineEmits<{
   error: [msg: string];
+  imported: [];
 }>();
 
 // ── Credential status ──
@@ -130,6 +134,75 @@ const deckRows = computed<DeckRow[]>(() => {
   });
 });
 
+// ── Import flow (independent of the sync flow) ──
+interface ImportFormRow {
+  modelName: string;
+  fieldNames: string[];
+  typingField: string;
+  captionField: string; // "" = no caption
+}
+
+const importDeckName = ref<string | null>(null);
+const importRows = ref<ImportFormRow[]>([]);
+const importLoading = ref(false);
+const importing = ref(false);
+const importError = ref<string | null>(null);
+const importSuccess = ref<string | null>(null);
+
+async function onOpenImport(deckName: string) {
+  importDeckName.value = null;
+  importRows.value = [];
+  importError.value = null;
+  importSuccess.value = null;
+  importLoading.value = true;
+  try {
+    const preview = await getImportPreview(deckName);
+    importRows.value = preview.models.map((m: AnkiImportPreviewModel) => ({
+      modelName: m.modelName,
+      fieldNames: m.fieldNames,
+      typingField: m.suggestedTypingField ?? m.fieldNames[0] ?? "",
+      captionField: m.suggestedCaptionField ?? "",
+    }));
+    importDeckName.value = deckName;
+  } catch (e) {
+    emit("error", "加载导入配置失败：" + handleAuthError(e));
+  } finally {
+    importLoading.value = false;
+  }
+}
+
+function onCloseImport() {
+  importDeckName.value = null;
+  importRows.value = [];
+  importError.value = null;
+  importSuccess.value = null;
+}
+
+async function onSubmitImport() {
+  if (!importDeckName.value) return;
+  const fieldConfig: Record<string, AnkiFieldConfigItem> = {};
+  for (const row of importRows.value) {
+    fieldConfig[row.modelName] = {
+      typingField: row.typingField,
+      captionField: row.captionField === "" ? null : row.captionField,
+    };
+  }
+  importing.value = true;
+  importError.value = null;
+  importSuccess.value = null;
+  try {
+    const material = await importDeck(importDeckName.value, fieldConfig);
+    importSuccess.value = `已导入「${material.title}」（${material.segments.length} 段）`;
+    importDeckName.value = null;
+    importRows.value = [];
+    emit("imported");
+  } catch (e) {
+    importError.value = handleAuthError(e);
+  } finally {
+    importing.value = false;
+  }
+}
+
 </script>
 
 <template>
@@ -171,6 +244,58 @@ const deckRows = computed<DeckRow[]>(() => {
       >
         <span class="anki-deck-name">{{ row.leaf }}</span>
         <span class="anki-deck-count">{{ row.cardCount }}</span>
+        <button
+          class="anki-import-btn"
+          :data-testid="`anki-import-${row.name}`"
+          :disabled="importLoading || importing"
+          @click="onOpenImport(row.name)"
+        >导入</button>
+      </div>
+    </div>
+
+    <div v-if="importSuccess" class="anki-import-success" data-testid="anki-import-success">
+      {{ importSuccess }}
+    </div>
+
+    <div v-if="importError" class="anki-import-error" data-testid="anki-import-error">
+      {{ importError }}
+    </div>
+
+    <div v-if="importLoading" class="anki-import-loading" data-testid="anki-import-loading">
+      加载字段配置中...
+    </div>
+
+    <div v-if="importDeckName" class="anki-import-form" data-testid="anki-import-form">
+      <h3>导入牌组「{{ importDeckName }}」</h3>
+      <p class="anki-import-hint">为每种卡片类型选择打字字段；Caption 字段可选，作为打字时显示的提示文本。</p>
+      <div v-for="row in importRows" :key="row.modelName" class="anki-import-model-row" :data-testid="`anki-model-${row.modelName}`">
+        <span class="anki-model-name">{{ row.modelName }}</span>
+        <label class="anki-field-label">
+          打字字段
+          <select v-model="row.typingField" :data-testid="`anki-typing-${row.modelName}`">
+            <option v-for="name in row.fieldNames" :key="name" :value="name">{{ name }}</option>
+          </select>
+        </label>
+        <label class="anki-field-label">
+          Caption 字段
+          <select v-model="row.captionField" :data-testid="`anki-caption-${row.modelName}`">
+            <option value="">无</option>
+            <option v-for="name in row.fieldNames" :key="name" :value="name">{{ name }}</option>
+          </select>
+        </label>
+      </div>
+      <div class="anki-import-actions">
+        <button
+          class="anki-import-submit"
+          data-testid="anki-import-submit"
+          :disabled="importing || importRows.some((r) => !r.typingField)"
+          @click="onSubmitImport"
+        >
+          {{ importing ? "导入中..." : "开始导入" }}
+        </button>
+        <button class="anki-import-cancel" data-testid="anki-import-cancel" :disabled="importing" @click="onCloseImport">
+          取消
+        </button>
       </div>
     </div>
   </div>
@@ -205,11 +330,128 @@ const deckRows = computed<DeckRow[]>(() => {
 .anki-deck-row {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   max-width: 32rem;
   padding: 0.15rem 0;
+  gap: 0.5rem;
 }
 
 .anki-deck-count {
   color: #93c5fd;
+}
+
+.anki-import-btn {
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.5rem;
+  background: #1e3a5f;
+  border: 1px solid #3b82f6;
+  border-radius: 4px;
+  color: #93c5fd;
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.anki-import-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.anki-import-success {
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: #14532d;
+  border-radius: 6px;
+  color: #86efac;
+}
+
+.anki-import-error {
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: #7f1d1d;
+  border-radius: 6px;
+  color: #fca5a5;
+}
+
+.anki-import-loading {
+  margin-top: 0.5rem;
+  color: #888;
+}
+
+.anki-import-form {
+  margin-top: 0.75rem;
+  padding: 1rem;
+  background: #1e293b;
+  border: 1px solid #3b82f6;
+  border-radius: 8px;
+  max-width: 36rem;
+}
+
+.anki-import-form h3 {
+  margin: 0 0 0.5rem;
+}
+
+.anki-import-hint {
+  font-size: 0.85rem;
+  color: #888;
+  margin: 0 0 0.75rem;
+}
+
+.anki-import-model-row {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid #333;
+}
+
+.anki-model-name {
+  min-width: 8rem;
+  color: #ddd;
+}
+
+.anki-field-label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  color: #aaa;
+}
+
+.anki-field-label select {
+  padding: 0.25rem 0.5rem;
+  background: #2a2a4a;
+  border: 1px solid #444;
+  border-radius: 4px;
+  color: #eee;
+}
+
+.anki-import-actions {
+  margin-top: 0.75rem;
+  display: flex;
+  gap: 0.5rem;
+}
+
+.anki-import-submit {
+  padding: 0.4rem 1rem;
+  background: #14532d;
+  border: 1px solid #22c55e;
+  border-radius: 6px;
+  color: #86efac;
+  cursor: pointer;
+}
+
+.anki-import-submit:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.anki-import-cancel {
+  padding: 0.4rem 1rem;
+  background: #444;
+  border: 1px solid #666;
+  border-radius: 6px;
+  color: #ccc;
+  cursor: pointer;
 }
 </style>

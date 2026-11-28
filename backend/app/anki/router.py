@@ -5,12 +5,21 @@ Only the collection is synced — never media.
 """
 from __future__ import annotations
 
+import re
 import threading
+import uuid
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
+from app.anki import converter as anki_converter
 from app.anki.gateway import AnkiGatewayError
-from app.deps import get_anki_gateway, load_config
+from app.deps import (
+    get_anki_gateway,
+    get_store,
+    load_config,
+    load_progress,
+    save_progress_data,
+)
 
 router = APIRouter(prefix="/api/anki", tags=["anki"])
 
@@ -74,9 +83,142 @@ def sync_status():
 
 @router.get("/decks")
 def list_decks():
-    if not _sync_succeeded:
-        raise HTTPException(status_code=409, detail="尚未同步，请先点击“立即同步”")
+    _require_synced()
     try:
         return get_anki_gateway().list_decks()
     except AnkiGatewayError as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+def _require_synced() -> None:
+    if not _sync_succeeded:
+        raise HTTPException(status_code=409, detail="尚未同步，请先点击“立即同步”")
+
+
+# ── Import (deck → Anki Material) ─────────────────────
+
+# Caption heuristic: first field whose *name* matches one of these
+# keywords (case-insensitive). No match → no caption.
+_CAPTION_FIELD_RE = re.compile(
+    r"title|题|author|作者|翻译|译文|translation|中文|chinese", re.IGNORECASE
+)
+
+
+def _suggest_fields(model: dict, notes: list[dict]) -> dict:
+    """Heuristic defaults for one note type.
+
+    suggestedTypingField: the field whose cleaned text is longest across
+    the model's notes (ties → earliest field). suggestedCaptionField:
+    first field name matching _CAPTION_FIELD_RE, else None.
+    """
+    field_names = model["fieldNames"]
+    max_lens = {name: 0 for name in field_names}
+    for note in notes:
+        if note.get("modelName") != model["modelName"]:
+            continue
+        fields = note.get("fields") or {}
+        for name in field_names:
+            text, _ = anki_converter._clean_field(fields.get(name, ""))
+            if len(text) > max_lens[name]:
+                max_lens[name] = len(text)
+    # max() keeps the first maximal element — ties resolve to the
+    # earliest field in schema order.
+    typing_field = max(field_names, key=lambda n: max_lens[n]) if field_names else None
+    caption_field = next(
+        (n for n in field_names if _CAPTION_FIELD_RE.search(n)), None
+    )
+    return {
+        "modelName": model["modelName"],
+        "fieldNames": field_names,
+        "suggestedTypingField": typing_field,
+        "suggestedCaptionField": caption_field,
+    }
+
+
+@router.get("/decks/import-preview")
+def import_preview(deck: str = Query(...)):
+    _require_synced()
+    try:
+        models = get_anki_gateway().get_model_fields(deck)
+        notes = get_anki_gateway().get_notes(deck)
+    except AnkiGatewayError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"models": [_suggest_fields(m, notes) for m in models]}
+
+
+@router.post("/decks/import")
+def import_deck(payload: dict):
+    _require_synced()
+
+    deck_name = payload.get("deckName")
+    field_config = payload.get("fieldConfig")
+    if not deck_name or not field_config:
+        raise HTTPException(
+            status_code=400, detail="参数缺失：需要 deckName 和 fieldConfig"
+        )
+
+    normalized_config: dict = {}
+    for model_name, cfg in field_config.items():
+        if not isinstance(cfg, dict) or not cfg.get("typingField"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"参数缺失：{model_name} 缺少 typingField",
+            )
+        normalized_config[model_name] = {
+            "typingField": cfg["typingField"],
+            "captionField": cfg.get("captionField") or None,
+        }
+
+    gateway = get_anki_gateway()
+    try:
+        deck = next(
+            (d for d in gateway.list_decks() if d["name"] == deck_name), None
+        )
+        if deck is None:
+            raise HTTPException(status_code=400, detail=f"牌组不存在：{deck_name}")
+        deck_id = deck["deckId"]
+        notes = gateway.get_notes(deck_name)
+    except AnkiGatewayError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    segments = anki_converter.convert_notes(notes, normalized_config)
+    if not segments:
+        raise HTTPException(
+            status_code=400,
+            detail="没有可导入的卡片：所选打字字段内容全部为空，请检查字段配置",
+        )
+
+    store = get_store()
+    # deckId is the stable identity: re-import updates in place instead
+    # of creating a second material for the same deck.
+    existing = next(
+        (
+            m
+            for m in store.list_all()
+            if m.get("source") == "anki" and m.get("deckId") == deck_id
+        ),
+        None,
+    )
+    material_id = existing["id"] if existing else uuid.uuid4().hex[:12]
+
+    material = {
+        "id": material_id,
+        "title": deck_name,
+        "tags": [],
+        "source": "anki",
+        "deckId": deck_id,
+        "fieldConfig": normalized_config,
+        "segments": segments,
+    }
+    store.save(material)
+
+    # Manual re-import may change field config → content is regenerated
+    # wholesale; old typing progress would point at stale segments.
+    # AK-06's sync diff is the precision-preserving path; here we clear.
+    if existing:
+        progress = load_progress()
+        if material_id in progress:
+            del progress[material_id]
+            save_progress_data(progress)
+
+    return material

@@ -7,6 +7,17 @@ export interface Segment {
   position?: number;
   startTimeMs?: number;
   endTimeMs?: number;
+  /** Anki-imported segments only: */
+  caption?: string;
+  pinyinMap?: Record<string, string>;
+  noteId?: number;
+  fingerprint?: string;
+}
+
+/** Per-note-type field config of an Anki-imported material. */
+export interface AnkiFieldConfigItem {
+  typingField: string;
+  captionField?: string | null;
 }
 
 export interface Material {
@@ -16,6 +27,14 @@ export interface Material {
   content: string;
   segments: Segment[];
   videoUrl?: string;
+  /**
+   * Anki-imported materials only. ``content`` is absent in the actual
+   * payload (content lives in segments) — guard with a truthiness check
+   * before using it.
+   */
+  source?: "anki";
+  deckId?: number;
+  fieldConfig?: Record<string, AnkiFieldConfigItem>;
 }
 
 export interface TopicOptions {

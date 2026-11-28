@@ -12,20 +12,26 @@
     <!-- Detail view -->
     <div v-if="detailMaterial && !editingMaterial" class="detail-view">
       <button class="btn-back" @click="detailMaterial = null">← 返回列表</button>
-      <h2>{{ detailMaterial.title }}</h2>
+      <h2>
+        {{ detailMaterial.title }}
+        <span v-if="isAnkiMaterial(detailMaterial)" class="anki-badge">Anki</span>
+      </h2>
       <div class="detail-tags">
         <span v-for="tag in detailMaterial.tags" :key="tag" class="tag">{{ tag }}</span>
       </div>
-      <div class="detail-content">{{ detailMaterial.content }}</div>
-      <div class="detail-meta">{{ detailMaterial.content.length }} 字</div>
+      <div v-if="detailMaterial.content" class="detail-content">{{ detailMaterial.content }}</div>
+      <div class="detail-meta">
+        {{ detailMaterial.content ? `${detailMaterial.content.length} 字` : `${detailMaterial.segments.length} 段` }}
+      </div>
       <div class="detail-segments">
         <h3>分段（{{ detailMaterial.segments.length }} 段）</h3>
         <div v-for="(seg, i) in detailMaterial.segments" :key="i" class="preview-segment">
           {{ seg.content }}
+          <span v-if="seg.caption" class="preview-caption">{{ seg.caption }}</span>
         </div>
       </div>
       <div class="detail-actions">
-        <button class="btn-edit" @click="onEdit(detailMaterial)">编辑</button>
+        <button v-if="!isAnkiMaterial(detailMaterial)" class="btn-edit" @click="onEdit(detailMaterial)">编辑</button>
         <button v-if="pendingDeleteId !== detailMaterial.id" class="btn-delete" @click="requestDelete(detailMaterial.id)">删除</button>
         <template v-else>
           <span class="confirm-hint">确定删除？</span>
@@ -192,7 +198,7 @@
     </div>
 
     <!-- Anki sync panel -->
-    <AnkiPanel @error="(msg: string) => { error = handleAuthError(msg) }" />
+    <AnkiPanel @error="(msg: string) => { error = handleAuthError(msg) }" @imported="refresh" />
 
     <!-- Create form -->
     <h2>添加素材</h2>
@@ -334,6 +340,10 @@ function handleAuthError(e: unknown): string {
     authenticated.value = false;
   }
   return msg;
+}
+
+function isAnkiMaterial(mat: Material): boolean {
+  return mat.source === "anki";
 }
 
 async function refresh() {
@@ -663,6 +673,25 @@ h1, h2 {
   margin-bottom: 1rem;
   display: flex;
   gap: 0.4rem;
+}
+
+.anki-badge {
+  display: inline-block;
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.5rem;
+  background: #1e3a5f;
+  border: 1px solid #3b82f6;
+  border-radius: 4px;
+  font-size: 0.75rem;
+  color: #93c5fd;
+  vertical-align: middle;
+}
+
+.preview-caption {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.85rem;
+  color: #888;
 }
 
 .detail-content {

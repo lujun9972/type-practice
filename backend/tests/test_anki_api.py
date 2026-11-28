@@ -13,27 +13,62 @@ from app.main import (
     _set_store,
     _set_config_path,
     _set_progress_path,
+    _set_stats_store,
     _clear_tokens,
 )
 from app.anki.gateway import AnkiGateway, AnkiGatewayError
 from app.anki.router import _reset_sync_state
 from app.deps import set_anki_gateway
+from app.stats import StatsStore
 from app.store import MaterialStore
 
 client = TestClient(app)
 
 FAKE_DECKS = [
-    {"name": "默认", "cardCount": 3},
-    {"name": "默认::子牌组", "cardCount": 5},
-    {"name": "英语", "cardCount": 12},
+    {"deckId": 1, "name": "默认", "cardCount": 3},
+    {"deckId": 2, "name": "默认::子牌组", "cardCount": 5},
+    {"deckId": 3, "name": "英语", "cardCount": 12},
+]
+
+FAKE_MODEL_FIELDS = [
+    {"modelName": "中文句子", "fieldNames": ["题目", "句子", "拼音注音"]},
+    {"modelName": "单词卡", "fieldNames": ["Front", "Back"]},
+]
+
+# ruby + cloze + HTML mixed in; noteIds ascending = Anki add order.
+FAKE_NOTES = [
+    {
+        "noteId": 101,
+        "modelName": "中文句子",
+        "fields": {
+            "题目": "第三课",
+            "句子": "今天<ruby>天气<rt>tiān qì</rt></ruby>很好。{{c1::很好}}",
+            "拼音注音": "[sound:a.mp3]",
+        },
+        "tags": [],
+    },
+    {
+        "noteId": 102,
+        "modelName": "中文句子",
+        "fields": {"题目": "", "句子": "短句。", "拼音注音": ""},
+        "tags": [],
+    },
+    {
+        "noteId": 103,
+        "modelName": "单词卡",
+        "fields": {"Front": "apple", "Back": "<b>苹果</b>"},
+        "tags": [],
+    },
 ]
 
 
 class FakeAnkiGateway(AnkiGateway):
     """In-memory gateway; sync behaviour is scriptable per test."""
 
-    def __init__(self, decks=None, delay=0.0, error=None):
+    def __init__(self, decks=None, model_fields=None, notes=None, delay=0.0, error=None):
         self.decks = decks if decks is not None else FAKE_DECKS
+        self.model_fields = model_fields if model_fields is not None else FAKE_MODEL_FIELDS
+        self.notes = notes if notes is not None else FAKE_NOTES
         self.delay = delay
         self.error = error
         self.synced = False
@@ -47,13 +82,21 @@ class FakeAnkiGateway(AnkiGateway):
             raise self.error
         self.synced = True
 
-    def list_decks(self) -> list[dict]:
+    def _require_synced(self) -> None:
         if not self.synced:
             raise AnkiGatewayError("not synced")
+
+    def list_decks(self) -> list[dict]:
+        self._require_synced()
         return self.decks
 
+    def get_model_fields(self, deck_name: str) -> list[dict]:
+        self._require_synced()
+        return self.model_fields
+
     def get_notes(self, deck_name: str) -> list[dict]:
-        return []
+        self._require_synced()
+        return self.notes
 
 
 @pytest.fixture(autouse=True)
@@ -61,6 +104,7 @@ def _anki_env(tmp_path):
     _set_store(MaterialStore(tmp_path / "materials.json"))
     _set_config_path(tmp_path / "config.json")
     _set_progress_path(tmp_path / "progress.json")
+    _set_stats_store(StatsStore(tmp_path / "stats.json"))
     _clear_tokens()
     _reset_sync_state()
     yield
@@ -214,3 +258,269 @@ class TestListDecks:
         resp = client.get("/api/anki/decks", headers=_auth_header())
         assert resp.status_code == 200
         assert resp.json() == FAKE_DECKS
+
+
+def _synced_gateway(**kwargs) -> FakeAnkiGateway:
+    gateway = FakeAnkiGateway(**kwargs)
+    set_anki_gateway(gateway)
+    _save_anki_credentials()
+    client.post("/api/anki/sync", headers=_auth_header())
+    _wait_for_state()
+    return gateway
+
+
+class TestImportPreview:
+    """GET /api/anki/decks/import-preview"""
+
+    def test_preview_without_token_returns_401(self):
+        _setup_admin_password()
+        resp = client.get("/api/anki/decks/import-preview?deck=默认")
+        assert resp.status_code == 401
+
+    def test_preview_before_sync_returns_409(self):
+        _setup_admin_password()
+        resp = client.get("/api/anki/decks/import-preview?deck=默认", headers=_auth_header())
+        assert resp.status_code == 409
+        assert "同步" in resp.json()["detail"]
+
+    def test_preview_returns_models_with_heuristic_defaults(self):
+        _synced_gateway()
+
+        resp = client.get(
+            "/api/anki/decks/import-preview?deck=默认", headers=_auth_header()
+        )
+        assert resp.status_code == 200
+        models = resp.json()["models"]
+        by_name = {m["modelName"]: m for m in models}
+
+        # 中文句子: "句子" cleans longest (ruby/cloze/sound stripped);
+        # "题目" matches the caption keyword 题.
+        assert by_name["中文句子"]["fieldNames"] == ["题目", "句子", "拼音注音"]
+        assert by_name["中文句子"]["suggestedTypingField"] == "句子"
+        assert by_name["中文句子"]["suggestedCaptionField"] == "题目"
+
+        # 单词卡: no caption-ish field name → None; typing = longest field.
+        assert by_name["单词卡"]["suggestedTypingField"] == "Front"
+        assert by_name["单词卡"]["suggestedCaptionField"] is None
+
+    def test_preview_tie_goes_to_earliest_field(self):
+        # All fields clean to the same length → first field wins.
+        notes = [
+            {"noteId": 1, "modelName": "M", "fields": {"甲": "同样", "乙": "同样"}, "tags": []}
+        ]
+        _synced_gateway(
+            model_fields=[{"modelName": "M", "fieldNames": ["甲", "乙"]}],
+            notes=notes,
+        )
+        resp = client.get(
+            "/api/anki/decks/import-preview?deck=默认", headers=_auth_header()
+        )
+        models = resp.json()["models"]
+        assert models[0]["suggestedTypingField"] == "甲"
+
+
+class TestImportDeck:
+    """POST /api/anki/decks/import"""
+
+    FIELD_CONFIG = {
+        "中文句子": {"typingField": "句子", "captionField": "题目"},
+        "单词卡": {"typingField": "Front", "captionField": None},
+    }
+
+    def test_import_without_token_returns_401(self):
+        _setup_admin_password()
+        resp = client.post(
+            "/api/anki/decks/import",
+            json={"deckName": "默认", "fieldConfig": self.FIELD_CONFIG},
+        )
+        assert resp.status_code == 401
+
+    def test_import_before_sync_returns_409(self):
+        _setup_admin_password()
+        resp = client.post(
+            "/api/anki/decks/import",
+            json={"deckName": "默认", "fieldConfig": self.FIELD_CONFIG},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 409
+
+    def test_import_missing_params_returns_400(self):
+        _synced_gateway()
+        for payload in (
+            {"deckName": "默认"},
+            {"fieldConfig": self.FIELD_CONFIG},
+            {"deckName": "", "fieldConfig": self.FIELD_CONFIG},
+            {"deckName": "默认", "fieldConfig": {}},
+            {"deckName": "默认", "fieldConfig": {"中文句子": {"captionField": "题目"}}},
+        ):
+            resp = client.post(
+                "/api/anki/decks/import", json=payload, headers=_auth_header()
+            )
+            assert resp.status_code == 400, payload
+
+    def test_import_creates_material_with_clean_segments(self):
+        _synced_gateway()
+
+        resp = client.post(
+            "/api/anki/decks/import",
+            json={"deckName": "默认", "fieldConfig": self.FIELD_CONFIG},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 200
+        material = resp.json()
+
+        assert material["title"] == "默认"
+        assert material["source"] == "anki"
+        assert material["deckId"] == 1
+        assert material["fieldConfig"] == self.FIELD_CONFIG
+        assert "content" not in material
+
+        segments = material["segments"]
+        assert len(segments) > 0
+
+        # No HTML / cloze / sound residue anywhere.
+        joined = " ".join(s["content"] for s in segments)
+        assert "<" not in joined
+        assert "{{c" not in joined
+        assert "[sound:" not in joined
+
+        # ruby pinyin mapping survived on the 天气 segment.
+        weather_segs = [s for s in segments if "天气" in s["content"]]
+        assert weather_segs, "天气 segment should exist"
+        assert weather_segs[0]["pinyinMap"]["天"] == "tiān qì"
+        assert weather_segs[0]["pinyinMap"]["气"] == "tiān qì"
+
+        # caption / noteId / fingerprint present.
+        note101 = [s for s in segments if s["noteId"] == 101]
+        assert all(s["caption"] == "第三课" for s in note101)
+        assert all(len(s["fingerprint"]) == 64 for s in note101)
+        note103 = [s for s in segments if s["noteId"] == 103]
+        assert all("caption" not in s for s in note103)
+
+        # Order: noteId ascending (Anki add order), subtree flattened.
+        note_ids = [s["noteId"] for s in segments]
+        assert note_ids == sorted(note_ids)
+        assert set(note_ids) == {101, 102, 103}
+
+        # Material is visible in the library.
+        materials = client.get("/api/materials").json()
+        assert [m["id"] for m in materials] == [material["id"]]
+        fetched = client.get(f"/api/materials/{material['id']}").json()
+        assert fetched["title"] == "默认"
+
+    def test_import_all_empty_typing_fields_returns_400(self):
+        notes = [
+            {"noteId": 1, "modelName": "M", "fields": {"句子": "<img src=x.jpg>"}, "tags": []}
+        ]
+        _synced_gateway(
+            model_fields=[{"modelName": "M", "fieldNames": ["句子"]}],
+            notes=notes,
+        )
+        resp = client.post(
+            "/api/anki/decks/import",
+            json={"deckName": "默认", "fieldConfig": {"M": {"typingField": "句子"}}},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 400
+        assert "空" in resp.json()["detail"] or "检查" in resp.json()["detail"]
+        assert client.get("/api/materials").json() == []
+
+    def test_import_unknown_deck_returns_400(self):
+        _synced_gateway()
+        resp = client.post(
+            "/api/anki/decks/import",
+            json={"deckName": "不存在", "fieldConfig": self.FIELD_CONFIG},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 400
+
+
+class TestRepeatImportAndXp:
+    """Re-import semantics (deckId identity) + XP/Daily Goal chain."""
+
+    FIELD_CONFIG = {
+        "中文句子": {"typingField": "句子", "captionField": "题目"},
+    }
+
+    def _import(self):
+        resp = client.post(
+            "/api/anki/decks/import",
+            json={"deckName": "默认", "fieldConfig": self.FIELD_CONFIG},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 200
+        return resp.json()
+
+    def test_reimport_updates_in_place_and_clears_progress(self):
+        gateway = _synced_gateway()
+        first = self._import()
+
+        # Child finishes part of the material → XP awarded.
+        segment = first["segments"][0]
+        progress_body = {
+            "materialId": first["id"],
+            "currentSegmentIndex": 1,
+            "completedSegments": [0],
+            "segmentResults": [
+                {"index": 0, "accuracy": 1.0, "timeMs": 5000,
+                 "correctChars": len(segment["content"])},
+            ],
+            "isComplete": False,
+        }
+        put = client.put(
+            f"/api/progress/{first['id']}", json=progress_body, headers=_auth_header()
+        )
+        assert put.status_code == 200
+        stats_after_play = client.get("/api/stats").json()
+        assert stats_after_play["totalXp"] == len(segment["content"])
+
+        # Upstream content shrank (only one note left) → re-import picks it up.
+        gateway.notes = [FAKE_NOTES[0]]
+
+        second = self._import()
+
+        # Same stable identity: one material, same id.
+        materials = client.get("/api/materials").json()
+        assert [m["id"] for m in materials] == [first["id"]]
+        assert second["id"] == first["id"]
+        assert second["deckId"] == first["deckId"]
+        assert len(second["segments"]) < len(first["segments"])
+
+        # Old progress was cleared.
+        get = client.get(f"/api/progress/{first['id']}", headers=_auth_header())
+        assert get.status_code == 404
+
+        # Earned XP is not revoked by the clear.
+        assert client.get("/api/stats").json()["totalXp"] == len(segment["content"])
+
+    def test_xp_and_daily_goal_via_progress_chain(self):
+        _synced_gateway()
+        material = self._import()
+        material_id = material["id"]
+
+        client.post("/api/stats/daily-goal", json={"difficulty": "easy"})
+
+        # Type the first two segments.
+        results = [
+            {"index": i, "accuracy": 1.0, "timeMs": 3000,
+             "correctChars": len(material["segments"][i]["content"])}
+            for i in (0, 1)
+        ]
+        put = client.put(
+            f"/api/progress/{material_id}",
+            json={
+                "materialId": material_id,
+                "currentSegmentIndex": 2,
+                "completedSegments": [0, 1],
+                "segmentResults": results,
+                "isComplete": False,
+            },
+            headers=_auth_header(),
+        )
+        assert put.status_code == 200
+
+        expected_xp = sum(r["correctChars"] for r in results)
+        stats = client.get("/api/stats").json()
+        assert stats["totalXp"] == expected_xp
+        assert stats["todayEarned"] == expected_xp
+        assert stats["todayTarget"] == 80  # easy preset

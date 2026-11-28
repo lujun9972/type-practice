@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import AnkiPanel from "@/components/admin/AnkiPanel.vue";
-import { MASKED_PASSWORD, type AppConfig } from "@/api/types";
+import { MASKED_PASSWORD, type AppConfig, type Material } from "@/api/types";
 
 vi.mock("@/api/progress", () => ({
   getConfig: vi.fn(),
@@ -11,6 +11,8 @@ vi.mock("@/api/anki", () => ({
   triggerAnkiSync: vi.fn(),
   getAnkiSyncStatus: vi.fn(),
   getAnkiDecks: vi.fn(),
+  getImportPreview: vi.fn(),
+  importDeck: vi.fn(),
 }));
 
 vi.mock("@/api/auth", () => ({
@@ -19,7 +21,13 @@ vi.mock("@/api/auth", () => ({
 }));
 
 import { getConfig } from "@/api/progress";
-import { triggerAnkiSync, getAnkiSyncStatus, getAnkiDecks } from "@/api/anki";
+import {
+  triggerAnkiSync,
+  getAnkiSyncStatus,
+  getAnkiDecks,
+  getImportPreview,
+  importDeck,
+} from "@/api/anki";
 import { clearToken } from "@/api/auth";
 
 const ANKI_CONFIG: AppConfig = {
@@ -36,9 +44,55 @@ const NO_CREDENTIALS_CONFIG: AppConfig = {
 };
 
 const FAKE_DECKS = [
-  { name: "默认", cardCount: 3 },
-  { name: "默认::子牌组", cardCount: 5 },
+  { deckId: 1, name: "默认", cardCount: 3 },
+  { deckId: 2, name: "默认::子牌组", cardCount: 5 },
 ];
+
+const FAKE_PREVIEW = {
+  models: [
+    {
+      modelName: "中文句子",
+      fieldNames: ["题目", "句子", "拼音注音"],
+      suggestedTypingField: "句子",
+      suggestedCaptionField: "题目",
+    },
+    {
+      modelName: "单词卡",
+      fieldNames: ["Front", "Back"],
+      suggestedTypingField: "Front",
+      suggestedCaptionField: null,
+    },
+  ],
+};
+
+const FAKE_IMPORTED_MATERIAL: Material = {
+  id: "anki1",
+  title: "默认",
+  content: "",
+  tags: [],
+  segments: [{ type: "text", content: "今天天气很好。", caption: "第三课" }],
+  source: "anki",
+  deckId: 1,
+  fieldConfig: {},
+};
+
+/** Mount panel and drive it through a successful sync so decks are loaded. */
+async function mountWithDecks() {
+  vi.mocked(triggerAnkiSync).mockResolvedValue(undefined);
+  vi.mocked(getAnkiSyncStatus).mockResolvedValue({ state: "success", error: null });
+  vi.mocked(getAnkiDecks).mockResolvedValue(FAKE_DECKS);
+
+  const wrapper = mount(AnkiPanel);
+  await vi.runOnlyPendingTimersAsync(); // onMounted getConfig
+  await flushPromises();
+
+  await wrapper.find('[data-testid="anki-sync-btn"]').trigger("click");
+  await flushPromises();
+  await vi.advanceTimersByTimeAsync(1000);
+  await flushPromises();
+  expect(wrapper.find('[data-testid="anki-deck-tree"]').exists()).toBe(true);
+  return wrapper;
+}
 
 function mountPanel() {
   return mount(AnkiPanel);
@@ -170,5 +224,102 @@ describe("AnkiPanel — sync flow", () => {
     await flushPromises();
 
     expect(clearToken).toHaveBeenCalled();
+  });
+});
+
+describe("AnkiPanel — deck import", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.mocked(getConfig).mockResolvedValue(ANKI_CONFIG);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("import button opens config form with suggested defaults prefilled", async () => {
+    vi.mocked(getImportPreview).mockResolvedValue(FAKE_PREVIEW);
+
+    const wrapper = await mountWithDecks();
+    await wrapper.find('[data-testid="anki-import-默认"]').trigger("click");
+    await flushPromises();
+
+    expect(getImportPreview).toHaveBeenCalledWith("默认");
+
+    const form = wrapper.find('[data-testid="anki-import-form"]');
+    expect(form.exists()).toBe(true);
+    expect(form.text()).toContain("默认");
+    expect(form.text()).toContain("中文句子");
+
+    // Heuristic defaults prefilled into the selects.
+    const typingZw = form.find('[data-testid="anki-typing-中文句子"]').element as HTMLSelectElement;
+    expect(typingZw.value).toBe("句子");
+    const captionZw = form.find('[data-testid="anki-caption-中文句子"]').element as HTMLSelectElement;
+    expect(captionZw.value).toBe("题目");
+
+    // Model without a caption match → "无" (empty value).
+    const captionDc = form.find('[data-testid="anki-caption-单词卡"]').element as HTMLSelectElement;
+    expect(captionDc.value).toBe("");
+  });
+
+  it("submit calls importDeck with the form config and shows success", async () => {
+    vi.mocked(getImportPreview).mockResolvedValue(FAKE_PREVIEW);
+    vi.mocked(importDeck).mockResolvedValue(FAKE_IMPORTED_MATERIAL);
+
+    const wrapper = await mountWithDecks();
+    await wrapper.find('[data-testid="anki-import-默认"]').trigger("click");
+    await flushPromises();
+
+    // Change 单词卡's typing field to "Back" and give it no caption.
+    await wrapper.find('[data-testid="anki-typing-单词卡"]').setValue("Back");
+
+    await wrapper.find('[data-testid="anki-import-submit"]').trigger("click");
+    await flushPromises();
+
+    expect(importDeck).toHaveBeenCalledWith("默认", {
+      中文句子: { typingField: "句子", captionField: "题目" },
+      单词卡: { typingField: "Back", captionField: null },
+    });
+
+    const success = wrapper.find('[data-testid="anki-import-success"]');
+    expect(success.exists()).toBe(true);
+    expect(success.text()).toContain("已导入");
+    expect(success.text()).toContain("默认");
+    // Form closed after success.
+    expect(wrapper.find('[data-testid="anki-import-form"]').exists()).toBe(false);
+    // Parent gets notified to refresh the material list.
+    expect(wrapper.emitted("imported")).toBeTruthy();
+  });
+
+  it("import failure shows the error inside the panel", async () => {
+    vi.mocked(getImportPreview).mockResolvedValue(FAKE_PREVIEW);
+    vi.mocked(importDeck).mockRejectedValue(new Error("没有可导入的卡片"));
+
+    const wrapper = await mountWithDecks();
+    await wrapper.find('[data-testid="anki-import-默认"]').trigger("click");
+    await flushPromises();
+
+    await wrapper.find('[data-testid="anki-import-submit"]').trigger("click");
+    await flushPromises();
+
+    const err = wrapper.find('[data-testid="anki-import-error"]');
+    expect(err.exists()).toBe(true);
+    expect(err.text()).toContain("没有可导入的卡片");
+    expect(wrapper.emitted("imported")).toBeFalsy();
+  });
+
+  it("cancel closes the import form", async () => {
+    vi.mocked(getImportPreview).mockResolvedValue(FAKE_PREVIEW);
+
+    const wrapper = await mountWithDecks();
+    await wrapper.find('[data-testid="anki-import-默认"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="anki-import-form"]').exists()).toBe(true);
+
+    await wrapper.find('[data-testid="anki-import-cancel"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="anki-import-form"]').exists()).toBe(false);
+    expect(importDeck).not.toHaveBeenCalled();
   });
 });
