@@ -585,6 +585,83 @@ describe("AdminPage — export", () => {
 
     expect(wrapper.find(".export-checkbox").exists()).toBe(true);
   });
+
+  it("checking a card checkbox exports only the selected material id", async () => {
+    vi.mocked(listMaterials).mockResolvedValue(MOCK_MATERIALS);
+    const exportData = { version: 1, exportedAt: "2026-06-03T00:00:00Z", materials: [{ id: "abc123", title: "小王子", tags: ["童话", "经典"], content: MOCK_MATERIALS[0].content }] };
+    vi.mocked(exportMaterials).mockResolvedValue(exportData);
+
+    const createObjectURL = vi.fn(() => "blob:mock-url");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", { createObjectURL, revokeObjectURL });
+
+    const wrapper = await mountAdmin();
+
+    await wrapper.find(".btn-export-toggle").trigger("click");
+    await flushPromises();
+
+    // Switch to manual mode
+    const radios = wrapper.findAll('.export-mode-row input[type="radio"]');
+    await radios[2].setValue(); // ids mode
+    await flushPromises();
+
+    // Check the first material's export checkbox (小王子 → abc123).
+    const checkboxes = wrapper.findAll(".export-checkbox");
+    expect(checkboxes).toHaveLength(2);
+    await checkboxes[0].setValue(true);
+    await flushPromises();
+
+    await wrapper.find(".btn-confirm-export").trigger("click");
+    await flushPromises();
+
+    expect(exportMaterials).toHaveBeenCalledWith({ mode: "ids", ids: ["abc123"] });
+
+    vi.restoreAllMocks();
+  });
+
+  it("select-all checkbox exports all material ids, deselect-all exports none", async () => {
+    vi.mocked(listMaterials).mockResolvedValue(MOCK_MATERIALS);
+    const exportData = { version: 1, exportedAt: "2026-06-03T00:00:00Z", materials: [] };
+    vi.mocked(exportMaterials).mockResolvedValue(exportData);
+
+    const createObjectURL = vi.fn(() => "blob:mock-url");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", { createObjectURL, revokeObjectURL });
+
+    const wrapper = await mountAdmin();
+
+    await wrapper.find(".btn-export-toggle").trigger("click");
+    await flushPromises();
+
+    const radios = wrapper.findAll('.export-mode-row input[type="radio"]');
+    await radios[2].setValue(); // ids mode
+    await flushPromises();
+
+    // Select all → both ids collected.
+    const selectAll = wrapper.find('.select-all-row input[type="checkbox"]');
+    await selectAll.setValue(true);
+    await flushPromises();
+
+    await wrapper.find(".btn-confirm-export").trigger("click");
+    await flushPromises();
+
+    expect(exportMaterials).toHaveBeenLastCalledWith({ mode: "ids", ids: ["abc123", "def456"] });
+
+    // Export closes the panel — reopen it (mode stays "ids").
+    await wrapper.find(".btn-export-toggle").trigger("click");
+    await flushPromises();
+
+    // Deselect all → empty selection.
+    await wrapper.find('.select-all-row input[type="checkbox"]').setValue(false);
+    await flushPromises();
+
+    await wrapper.find(".btn-confirm-export").trigger("click");
+    await flushPromises();
+
+    expect(exportMaterials).toHaveBeenLastCalledWith({ mode: "ids", ids: [] });
+
+    vi.restoreAllMocks();
+  });
 });
 
 describe("AdminPage — import", () => {
