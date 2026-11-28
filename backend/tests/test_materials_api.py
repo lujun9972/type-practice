@@ -627,6 +627,48 @@ class TestAnkiConfig:
         assert body["anki"]["password"] == self.MASKED
         assert "secret-pass" not in response.text
 
+    def test_put_preserves_admin_auth_keys(self, tmp_path):
+        """PUT merges — admin auth keys (managed by auth module) must survive a config save.
+
+        End-to-end: an authenticated admin saves settings, then can still log in.
+        """
+        import json
+
+        from app.auth import _hash_password
+
+        salt = "salt-xyz"
+        (tmp_path / "config.json").write_text(json.dumps({
+            "skipPunctuation": True,
+            "skipLimit": 3,
+            "typingMode": "typing",
+            "llm": {"baseUrl": "", "apiKey": "", "model": ""},
+            "anki": {"username": "parent", "password": "secret-pass"},
+            "adminPasswordHash": _hash_password("admin-pass", salt),
+            "adminPasswordSalt": salt,
+        }), encoding="utf-8")
+
+        # Auth is active once adminPasswordHash exists — log in first.
+        login = client.post("/api/auth/login", json={"password": "admin-pass"})
+        assert login.status_code == 200
+        headers = {"Authorization": f"Bearer {login.json()['token']}"}
+
+        response = client.put(
+            "/api/config",
+            json={"skipLimit": 9, "anki": {"username": "parent", "password": self.MASKED}},
+            headers=headers,
+        )
+        assert response.status_code == 200
+
+        stored = self._stored_config(tmp_path)
+        assert stored["adminPasswordHash"] == _hash_password("admin-pass", salt)
+        assert stored["adminPasswordSalt"] == salt
+        assert stored["skipLimit"] == 9
+        assert stored["anki"]["password"] == "secret-pass"
+
+        # The saved credentials must still authenticate after the config save.
+        relogin = client.post("/api/auth/login", json={"password": "admin-pass"})
+        assert relogin.status_code == 200
+
 
 class TestFetchTopic:
     """POST /api/fetch/topic — LLM content generation."""

@@ -66,7 +66,9 @@ def get_config():
 @router.put("/api/config")
 def update_config(payload: ConfigUpdate):
     stored = load_config()
-    config = payload.model_dump()
+    # Merge: only update the top-level keys the model knows about, so keys
+    # managed elsewhere (e.g. adminPasswordHash/Salt from app.auth) survive.
+    config = {**stored, **payload.model_dump()}
     submitted = config["anki"]["password"]
     if submitted == MASKED_PASSWORD or submitted == "":
         config["anki"]["password"] = stored.get("anki", {}).get("password", "")
