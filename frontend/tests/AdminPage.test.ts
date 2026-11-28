@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createRouter, createMemoryHistory } from "vue-router";
 import AdminPage from "@/pages/AdminPage.vue";
+import AnkiPanel from "@/components/admin/AnkiPanel.vue";
 import type { Material } from "@/api/types";
 
 // Mock the API modules
@@ -38,6 +39,8 @@ vi.mock("@/api/anki", () => ({
   getAnkiDecks: vi.fn(),
   getImportPreview: vi.fn(),
   importDeck: vi.fn(),
+  resyncAnki: vi.fn(),
+  selectAnkiDeck: vi.fn(),
 }));
 
 vi.mock("@/api/progress", () => ({
@@ -815,6 +818,53 @@ describe("AdminPage — import", () => {
 
     expect(importResolve).toHaveBeenCalledWith("test-upload-id", [{ index: 0, action: "keep_local" }]);
     expect(wrapper.find(".import-summary").text()).toContain("1 条跳过");
+  });
+});
+
+describe("AdminPage — hidden anki materials (AK-07)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getToken).mockReturnValue("existing-token");
+  });
+
+  it("requests the list with includeHidden and marks hidden materials", async () => {
+    const hidden: Material = {
+      id: "hid1",
+      title: "隐藏牌组",
+      tags: [],
+      content: "",
+      segments: [{ type: "text", content: "内容。" }],
+      source: "anki",
+      visible: false,
+    };
+    vi.mocked(listMaterials).mockResolvedValue([MOCK_MATERIALS[0], hidden]);
+    const wrapper = await mountAdmin();
+
+    // Parent view must pass includeHidden so hidden materials show up.
+    expect(listMaterials).toHaveBeenCalledWith(undefined, true);
+
+    const badges = wrapper.findAll(".hidden-badge");
+    expect(badges).toHaveLength(1);
+    expect(badges[0].text()).toBe("已隐藏");
+    // Visible materials carry no badge.
+    expect(wrapper.text()).toContain("小王子");
+    expect(wrapper.text()).toContain("隐藏牌组");
+  });
+
+  it("refresh is wired to the AnkiPanel changed event (resync/visibility)", async () => {
+    vi.mocked(listMaterials).mockResolvedValue(MOCK_MATERIALS);
+    const wrapper = await mountAdmin();
+
+    const calls = vi.mocked(listMaterials).mock.calls.length;
+    const ankiPanel = wrapper.findComponent(AnkiPanel);
+    expect(ankiPanel.exists()).toBe(true);
+    // Emit "changed" from AnkiPanel (resync applied / visibility toggled).
+    ankiPanel.vm.$emit("changed");
+    await flushPromises();
+
+    expect(vi.mocked(listMaterials).mock.calls.length).toBe(calls + 1);
+    // Latest call still uses includeHidden.
+    expect(vi.mocked(listMaterials).mock.calls.at(-1)).toEqual([undefined, true]);
   });
 });
 

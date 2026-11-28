@@ -77,6 +77,7 @@
         @select="onView"
       >
         <template #card-actions="{ material }">
+          <span v-if="isHidden(material)" class="hidden-badge">已隐藏</span>
           <input
             v-if="showExportPanel && exportMode === 'ids'"
             type="checkbox"
@@ -198,7 +199,12 @@
     </div>
 
     <!-- Anki sync panel -->
-    <AnkiPanel @error="(msg: string) => { error = handleAuthError(msg) }" @imported="refresh" />
+    <AnkiPanel
+      :materials="materials"
+      @error="(msg: string) => { error = handleAuthError(msg) }"
+      @imported="refresh"
+      @changed="refresh"
+    />
 
     <!-- Create form -->
     <h2>添加素材</h2>
@@ -346,10 +352,18 @@ function isAnkiMaterial(mat: Material): boolean {
   return mat.source === "anki";
 }
 
+// AK-07: hidden anki materials (visible === false) are shown in the admin
+// list with a badge — the parent manages them via AnkiPanel checkboxes.
+function isHidden(mat: Material): boolean {
+  return mat.visible === false;
+}
+
 async function refresh() {
   try {
     error.value = "";
-    materials.value = await listMaterials();
+    // includeHidden: the parent must see hidden anki materials to manage
+    // them (the child's PlayPage calls listMaterials() without the flag).
+    materials.value = await listMaterials(undefined, true);
   } catch (e) {
     error.value = "加载素材列表失败：" + (e instanceof Error ? e.message : String(e));
   }
@@ -611,6 +625,15 @@ h1, h2 {
   border-radius: 4px;
   font-size: 0.8rem;
   color: #93c5fd;
+}
+
+.hidden-badge {
+  margin-right: 0.3rem;
+  padding: 0.15rem 0.5rem;
+  background: #444;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  color: #aaa;
 }
 
 .btn-delete {

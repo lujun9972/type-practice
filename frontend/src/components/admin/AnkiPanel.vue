@@ -7,16 +7,27 @@ import {
   getAnkiDecks,
   getImportPreview,
   importDeck,
+  resyncAnki,
+  selectAnkiDeck,
   type AnkiSyncStatus,
   type AnkiDeck,
   type AnkiImportPreviewModel,
 } from "@/api/anki";
 import { clearToken } from "@/api/auth";
-import { MASKED_PASSWORD, type AnkiFieldConfigItem } from "@/api/types";
+import { MASKED_PASSWORD, type AnkiFieldConfigItem, type Material } from "@/api/types";
+
+// Materials list (incl. hidden) from AdminPage — used to render each
+// imported deck's visibility checkbox (AK-07).
+const props = withDefaults(
+  defineProps<{ materials?: Material[] }>(),
+  { materials: () => [] },
+);
 
 const emit = defineEmits<{
   error: [msg: string];
   imported: [];
+  /** Material list changed (resync applied / visibility toggled). */
+  changed: [];
 }>();
 
 // ── Credential status ──
@@ -134,6 +145,58 @@ const deckRows = computed<DeckRow[]>(() => {
   });
 });
 
+// ── Deck visibility (AK-07) ──
+const selecting = ref(false);
+
+function deckMaterial(deckName: string): Material | undefined {
+  return props.materials.find(
+    (m) => m.source === "anki" && m.title === deckName,
+  );
+}
+
+async function onSelectToggle(deckName: string, event: Event) {
+  const input = event.target as HTMLInputElement;
+  const checked = input.checked;
+  selecting.value = true;
+  try {
+    await selectAnkiDeck(deckName, checked);
+    emit("changed");
+  } catch (e) {
+    input.checked = !checked; // revert the checkbox on failure
+    emit("error", "更新素材可见性失败：" + handleAuthError(e));
+  } finally {
+    selecting.value = false;
+  }
+}
+
+// ── Resync (AK-06) ──
+const resyncing = ref(false);
+const resyncSummary = ref<string | null>(null);
+const resyncError = ref<string | null>(null);
+
+async function onResync() {
+  resyncing.value = true;
+  resyncSummary.value = null;
+  resyncError.value = null;
+  try {
+    const s = await resyncAnki();
+    const parts: string[] = [];
+    if (s.added > 0) parts.push(`新增 ${s.added}`);
+    if (s.changed > 0) parts.push(`更新 ${s.changed}`);
+    if (s.removed > 0) parts.push(`删除 ${s.removed}`);
+    resyncSummary.value =
+      (parts.length > 0 ? parts.join(" · ") : "内容无变化") +
+      (s.skipped.length > 0
+        ? `（牌组已在 Anki 侧删除，已跳过：${s.skipped.join("、")}）`
+        : "");
+    emit("changed");
+  } catch (e) {
+    resyncError.value = handleAuthError(e);
+  } finally {
+    resyncing.value = false;
+  }
+}
+
 // ── Import flow (independent of the sync flow) ──
 interface ImportFormRow {
   modelName: string;
@@ -235,6 +298,24 @@ async function onSubmitImport() {
       <span v-if="syncError" class="anki-sync-error" data-testid="anki-sync-error">{{ syncError }}</span>
     </div>
 
+    <button
+      v-if="deckRows.length > 0"
+      class="btn-anki-resync"
+      data-testid="anki-resync-btn"
+      :disabled="resyncing"
+      @click="onResync"
+    >
+      {{ resyncing ? "应用中..." : "应用同步更新" }}
+    </button>
+
+    <div v-if="resyncSummary" class="anki-resync-summary" data-testid="anki-resync-summary">
+      {{ resyncSummary }}
+    </div>
+
+    <div v-if="resyncError" class="anki-resync-error" data-testid="anki-resync-error">
+      {{ resyncError }}
+    </div>
+
     <div v-if="deckRows.length > 0" class="anki-deck-tree" data-testid="anki-deck-tree">
       <div
         v-for="row in deckRows"
@@ -244,6 +325,15 @@ async function onSubmitImport() {
       >
         <span class="anki-deck-name">{{ row.leaf }}</span>
         <span class="anki-deck-count">{{ row.cardCount }}</span>
+        <input
+          v-if="deckMaterial(row.name)"
+          type="checkbox"
+          class="anki-deck-check"
+          :data-testid="`anki-select-${row.name}`"
+          :checked="deckMaterial(row.name)?.visible !== false"
+          :disabled="selecting"
+          @change="onSelectToggle(row.name, $event)"
+        />
         <button
           class="anki-import-btn"
           :data-testid="`anki-import-${row.name}`"
@@ -338,6 +428,43 @@ async function onSubmitImport() {
 
 .anki-deck-count {
   color: #93c5fd;
+}
+
+.anki-deck-check {
+  width: 1rem;
+  height: 1rem;
+  cursor: pointer;
+}
+
+.btn-anki-resync {
+  margin-top: 0.5rem;
+  padding: 0.4rem 1rem;
+  background: #1e3a5f;
+  border: 1px solid #3b82f6;
+  border-radius: 6px;
+  color: #93c5fd;
+  cursor: pointer;
+}
+
+.btn-anki-resync:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.anki-resync-summary {
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: #14532d;
+  border-radius: 6px;
+  color: #86efac;
+}
+
+.anki-resync-error {
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: #7f1d1d;
+  border-radius: 6px;
+  color: #fca5a5;
 }
 
 .anki-import-btn {

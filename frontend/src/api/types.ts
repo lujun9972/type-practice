@@ -35,6 +35,8 @@ export interface Material {
   source?: "anki";
   deckId?: number;
   fieldConfig?: Record<string, AnkiFieldConfigItem>;
+  /** Anki materials only: false = hidden from the child library (AK-07). */
+  visible?: boolean;
 }
 
 export interface TopicOptions {

@@ -524,3 +524,424 @@ class TestRepeatImportAndXp:
         assert stats["totalXp"] == expected_xp
         assert stats["todayEarned"] == expected_xp
         assert stats["todayTarget"] == 80  # easy preset
+
+
+# ── AK-06: minimal-diff resync ─────────────────────────
+
+RESYNC_CONFIG = {"M": {"typingField": "句子", "captionField": None}}
+
+
+def _notes_3_cards() -> list[dict]:
+    """Three notes, each converting to exactly 2 segments (6 total)."""
+    return [
+        {"noteId": 1, "modelName": "M", "fields": {"句子": "一甲。一乙。"}, "tags": []},
+        {"noteId": 2, "modelName": "M", "fields": {"句子": "二甲。二乙。"}, "tags": []},
+        {"noteId": 3, "modelName": "M", "fields": {"句子": "三甲。三乙。"}, "tags": []},
+    ]
+
+
+def _import_resync_deck(notes):
+    _synced_gateway(
+        model_fields=[{"modelName": "M", "fieldNames": ["句子"]}],
+        notes=notes,
+    )
+    resp = client.post(
+        "/api/anki/decks/import",
+        json={"deckName": "默认", "fieldConfig": RESYNC_CONFIG},
+        headers=_auth_header(),
+    )
+    assert resp.status_code == 200
+    return resp.json()
+
+
+def _put_progress(material_id, indices, segments):
+    results = [
+        {"index": i, "accuracy": 1.0, "timeMs": 1000,
+         "correctChars": len(segments[i]["content"])}
+        for i in indices
+    ]
+    body = {
+        "materialId": material_id,
+        "currentSegmentIndex": (max(indices) + 1) if indices else 0,
+        "completedSegments": list(indices),
+        "segmentResults": results,
+        "isComplete": False,
+    }
+    put = client.put(f"/api/progress/{material_id}", json=body, headers=_auth_header())
+    assert put.status_code == 200
+    return put.json()
+
+
+def _resync():
+    resp = client.post("/api/anki/resync", headers=_auth_header())
+    assert resp.status_code == 200
+    return resp.json()
+
+
+class TestResync:
+    """POST /api/anki/resync — minimal diff by note identity."""
+
+    def test_resync_without_token_returns_401(self):
+        _setup_admin_password()
+        assert client.post("/api/anki/resync").status_code == 401
+
+    def test_resync_before_sync_returns_409(self):
+        _setup_admin_password()
+        resp = client.post("/api/anki/resync", headers=_auth_header())
+        assert resp.status_code == 409
+        assert "同步" in resp.json()["detail"]
+
+    def test_unchanged_material_and_progress_are_untouched(self):
+        material = _import_resync_deck(_notes_3_cards())
+        _put_progress(material["id"], [0, 1], material["segments"])
+
+        material_before = client.get(
+            f"/api/materials/{material['id']}"
+        ).json()
+        progress_before = client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        ).json()
+
+        summary = _resync()
+        assert summary["updated"] == []
+        assert summary["added"] == 0
+
+        assert client.get(f"/api/materials/{material['id']}").json() == material_before
+        assert (
+            client.get(f"/api/progress/{material['id']}", headers=_auth_header()).json()
+            == progress_before
+        )
+
+    def test_added_note_appends_segments_and_keeps_progress(self):
+        material = _import_resync_deck(_notes_3_cards()[:2])
+        _put_progress(material["id"], [0, 1], material["segments"])
+        old_len = len(material["segments"])
+
+        # Parent adds a third card (mutate the gateway fixture in place).
+        from app.deps import get_anki_gateway
+        get_anki_gateway().notes = _notes_3_cards()
+
+        summary = _resync()
+        assert summary["updated"] == ["默认"]
+        assert summary["added"] == 1
+        assert summary["changed"] == 0
+        assert summary["removed"] == 0
+
+        updated = client.get(f"/api/materials/{material['id']}").json()
+        assert len(updated["segments"]) == old_len + 2
+        # New note's segments appended at the end.
+        assert [s["noteId"] for s in updated["segments"]][-2:] == [3, 3]
+
+        # Every old result preserved with its original index.
+        prog = client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        ).json()
+        assert prog["completedSegments"] == [0, 1]
+        assert [r["index"] for r in prog["segmentResults"]] == [0, 1]
+
+    def test_changed_middle_note_replaces_and_shifts_later_progress(self):
+        material = _import_resync_deck(_notes_3_cards())
+        segs = material["segments"]
+        # Type card 1 (idx 0-1), first segment of card 2 (idx 2), card 3 (idx 4-5).
+        _put_progress(material["id"], [0, 1, 2, 4, 5], segs)
+
+        notes = _notes_3_cards()
+        # Card 2 grows from 2 to 3 segments.
+        notes[1]["fields"]["句子"] = "二甲。二乙。二丙。"
+        from app.deps import get_anki_gateway
+        get_anki_gateway().notes = notes
+
+        summary = _resync()
+        assert summary["changed"] == 1
+
+        updated = client.get(f"/api/materials/{material['id']}").json()
+        new_segs = updated["segments"]
+        assert len(new_segs) == 7  # 2 + 3 + 2
+        assert [s["noteId"] for s in new_segs] == [1, 1, 2, 2, 2, 3, 3]
+        assert "二丙" in new_segs[4]["content"]
+
+        prog = client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        ).json()
+        by_index = {r["index"]: r for r in prog["segmentResults"]}
+        # Card 1's entries kept verbatim at 0-1.
+        assert by_index[0]["accuracy"] == 1.0
+        assert by_index[0]["correctChars"] == len("一甲。")
+        # Card 2's entry is gone.
+        assert 2 not in by_index and 3 not in by_index
+        # Card 3's entries shifted from 4-5 to 5-6, values intact.
+        assert sorted(by_index) == [0, 1, 5, 6]
+        assert by_index[5]["correctChars"] == len("三甲。")
+        assert by_index[6]["correctChars"] == len("三乙。")
+        assert prog["completedSegments"] == [0, 1, 5, 6]
+        # Cursor pointed at 3 (replaced card) → continue at first incomplete.
+        assert prog["currentSegmentIndex"] == 2
+
+    def test_removed_note_drops_segments_and_keeps_other_progress(self):
+        material = _import_resync_deck(_notes_3_cards())
+        segs = material["segments"]
+        _put_progress(material["id"], [0, 1, 4, 5], segs)
+
+        notes = [n for n in _notes_3_cards() if n["noteId"] != 2]
+        from app.deps import get_anki_gateway
+        get_anki_gateway().notes = notes
+
+        summary = _resync()
+        assert summary["removed"] == 1
+
+        updated = client.get(f"/api/materials/{material['id']}").json()
+        assert [s["noteId"] for s in updated["segments"]] == [1, 1, 3, 3]
+
+        prog = client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        ).json()
+        # Cards 1 and 3 shift up by 2; all results preserved.
+        assert sorted(r["index"] for r in prog["segmentResults"]) == [0, 1, 2, 3]
+        assert prog["completedSegments"] == [0, 1, 2, 3]
+
+    def test_xp_not_re_farmed_after_resync_reset_but_new_card_awards(self):
+        material = _import_resync_deck(_notes_3_cards())
+        segs = material["segments"]
+        # Type card 1 fully → XP awarded.
+        _put_progress(material["id"], [0, 1], segs)
+        xp_card1 = sum(len(segs[i]["content"]) for i in (0, 1))
+        assert client.get("/api/stats").json()["totalXp"] == xp_card1
+
+        notes = _notes_3_cards()
+        # Card 1 content changes → its progress is reset by the diff.
+        notes[0]["fields"]["句子"] = "一甲。一乙。一新。"
+        from app.deps import get_anki_gateway
+        get_anki_gateway().notes = notes
+
+        _resync()
+        updated = client.get(f"/api/materials/{material['id']}").json()
+        new_segs = updated["segments"]
+
+        # Retype the changed card's NEW content → no second XP.
+        _put_progress(material["id"], [0, 1, 2], new_segs)
+        assert client.get("/api/stats").json()["totalXp"] == xp_card1
+
+        # Control: type the newly appended card 3 → XP is awarded normally.
+        _put_progress(material["id"], [0, 1, 2, 5, 6], new_segs)
+        xp_card3 = sum(len(new_segs[i]["content"]) for i in (5, 6))
+        assert client.get("/api/stats").json()["totalXp"] == xp_card1 + xp_card3
+
+    def test_per_segment_retype_after_resync_never_re_farms_xp(self):
+        """Real PlayPage flow: one PUT per completed segment.
+
+        The awardedFingerprints list written by resync must survive every
+        incremental PUT (PlayPage's payload never carries the key, and each
+        PUT replaces the stored record wholesale).
+        """
+        material = _import_resync_deck(_notes_3_cards())
+        segs = material["segments"]
+        # Type card 1 (segments 0-1), one PUT per segment.
+        for i in (0, 1):
+            _put_progress(material["id"], [i], segs)
+        xp_card1 = sum(len(segs[i]["content"]) for i in (0, 1))
+        assert client.get("/api/stats").json()["totalXp"] == xp_card1
+
+        # Card 1 content changes → diff resets its progress.
+        notes = _notes_3_cards()
+        notes[0]["fields"]["句子"] = "一甲。一乙。一新。"
+        from app.deps import get_anki_gateway
+        get_anki_gateway().notes = notes
+        _resync()
+
+        updated = client.get(f"/api/materials/{material['id']}").json()
+        new_segs = updated["segments"]
+        assert len(new_segs) == 7
+
+        # Retype the changed card's new content segment by segment —
+        # the bug this guards: segment 1 would leak XP if the first PUT
+        # dropped awardedFingerprints.
+        for i in (0, 1, 2):
+            _put_progress(material["id"], [i], new_segs)
+        assert client.get("/api/stats").json()["totalXp"] == xp_card1
+
+        # The list survived every incremental PUT.
+        prog = client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        ).json()
+        assert prog["awardedFingerprints"]
+
+        # Control: new appended card 3 (indices 5-6) awards normally,
+        # also across per-segment PUTs.
+        _put_progress(material["id"], [5], new_segs)
+        _put_progress(material["id"], [5, 6], new_segs)
+        xp_card3 = sum(len(new_segs[i]["content"]) for i in (5, 6))
+        assert client.get("/api/stats").json()["totalXp"] == xp_card1 + xp_card3
+
+    def test_resync_skips_vanished_deck_and_keeps_material(self):
+        material = _import_resync_deck(_notes_3_cards())
+        _put_progress(material["id"], [0], material["segments"])
+
+        class NoDeckGateway:
+            def get_notes(self, deck_name):
+                from app.anki.gateway import AnkiGatewayError
+                raise AnkiGatewayError("deck gone")
+
+        from app.deps import set_anki_gateway
+        set_anki_gateway(NoDeckGateway())
+
+        summary = _resync()
+        assert summary["skipped"] == ["默认"]
+        assert summary["updated"] == []
+
+        # Material and progress untouched.
+        assert client.get(f"/api/materials/{material['id']}").status_code == 200
+        prog = client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        ).json()
+        assert [r["index"] for r in prog["segmentResults"]] == [0]
+
+    def test_resync_covers_multiple_materials_aggregated(self):
+        notes = _notes_3_cards()
+        _synced_gateway(
+            model_fields=[{"modelName": "M", "fieldNames": ["句子"]}],
+            notes=notes,
+        )
+        for deck in ("默认", "英语"):
+            resp = client.post(
+                "/api/anki/decks/import",
+                json={"deckName": deck, "fieldConfig": RESYNC_CONFIG},
+                headers=_auth_header(),
+            )
+            assert resp.status_code == 200
+        from app.deps import get_anki_gateway
+        get_anki_gateway().notes = _notes_3_cards()[:1]
+
+        summary = _resync()
+        assert set(summary["updated"]) == {"默认", "英语"}
+        assert summary["removed"] == 4  # 2 notes removed per deck
+
+
+# ── AK-07: deck select (hide/restore with progress kept) ──
+
+
+class TestDeckSelect:
+    """POST /api/anki/decks/select — visible flag on anki materials."""
+
+    def _import(self):
+        return _import_resync_deck(_notes_3_cards())
+
+    def test_select_without_token_returns_401(self):
+        _setup_admin_password()
+        resp = client.post(
+            "/api/anki/decks/select", json={"deckName": "默认", "selected": False}
+        )
+        assert resp.status_code == 401
+
+    def test_select_unknown_deck_returns_404(self):
+        _synced_gateway()
+        resp = client.post(
+            "/api/anki/decks/select",
+            json={"deckName": "没导入", "selected": False},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 404
+        assert "导入" in resp.json()["detail"]
+
+    def test_deselect_hides_from_child_list_but_keeps_progress(self):
+        material = self._import()
+        _put_progress(material["id"], [0, 1], material["segments"])
+
+        resp = client.post(
+            "/api/anki/decks/select",
+            json={"deckName": "默认", "selected": False},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 200
+        assert resp.json()["visible"] is False
+
+        # Child view (default): hidden.
+        child = client.get("/api/materials").json()
+        assert child == []
+        # Admin view: present with visible=False.
+        admin = client.get("/api/materials?includeHidden=true").json()
+        assert [m["id"] for m in admin] == [material["id"]]
+        assert admin[0]["visible"] is False
+        # Progress survives.
+        prog = client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        )
+        assert prog.status_code == 200
+        assert prog.json()["completedSegments"] == [0, 1]
+
+    def test_reselect_restores_visibility_and_progress(self):
+        material = self._import()
+        _put_progress(material["id"], [0, 1], material["segments"])
+
+        client.post(
+            "/api/anki/decks/select",
+            json={"deckName": "默认", "selected": False},
+            headers=_auth_header(),
+        )
+        resp = client.post(
+            "/api/anki/decks/select",
+            json={"deckName": "默认", "selected": True},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 200
+        assert resp.json()["visible"] is True
+
+        child = client.get("/api/materials").json()
+        assert [m["id"] for m in child] == [material["id"]]
+        prog = client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        ).json()
+        assert prog["completedSegments"] == [0, 1]
+
+    def test_hidden_material_still_resyncs_and_keeps_progress(self):
+        """AK-06/07 compatibility: diff runs on hidden materials too."""
+        material = self._import()
+        segs = material["segments"]
+        # Type card 1 (0-1) and card 3 (4-5).
+        _put_progress(material["id"], [0, 1, 4, 5], segs)
+
+        client.post(
+            "/api/anki/decks/select",
+            json={"deckName": "默认", "selected": False},
+            headers=_auth_header(),
+        )
+        # Deck changes while hidden: card 1 gains a segment.
+        notes = _notes_3_cards()
+        notes[0]["fields"]["句子"] = "一甲。一乙。一丙。"
+        from app.deps import get_anki_gateway
+        get_anki_gateway().notes = notes
+
+        summary = _resync()
+        assert summary["updated"] == ["默认"]
+
+        # Still hidden for the child, but content updated.
+        assert client.get("/api/materials").json() == []
+        admin = client.get("/api/materials?includeHidden=true").json()
+        assert admin[0]["visible"] is False
+        assert [s["noteId"] for s in admin[0]["segments"]] == [1, 1, 1, 2, 2, 3, 3]
+
+        # Changed card 1's progress reset; untouched card 3's entries
+        # shifted 4-5 → 5-6 and survive.
+        prog = client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        ).json()
+        assert prog["completedSegments"] == [5, 6]
+
+        # Restore → child sees it again; typing resumes from kept progress.
+        client.post(
+            "/api/anki/decks/select",
+            json={"deckName": "默认", "selected": True},
+            headers=_auth_header(),
+        )
+        child = client.get("/api/materials").json()
+        assert [m["id"] for m in child] == [material["id"]]
+        assert client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        ).json()["completedSegments"] == [5, 6]
+
+    def test_select_requires_deck_name_and_bool(self):
+        _synced_gateway()
+        for payload in ({"deckName": "默认"}, {"selected": False}, {}):
+            resp = client.post(
+                "/api/anki/decks/select", json=payload, headers=_auth_header()
+            )
+            assert resp.status_code == 400, payload

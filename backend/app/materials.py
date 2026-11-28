@@ -102,11 +102,15 @@ def create_material(payload: MaterialCreate):
 
 
 @router.get("/api/materials")
-def list_materials(tag: Optional[str] = None):
+def list_materials(tag: Optional[str] = None, includeHidden: bool = False):
     store = get_store()
     materials = store.list_all()
     if tag:
         materials = [m for m in materials if tag in m["tags"]]
+    if not includeHidden:
+        # Hidden anki materials (visible == False) stay invisible to the
+        # child; the admin passes includeHidden=true to manage them.
+        materials = [m for m in materials if m.get("visible") is not False]
     return materials
 
 

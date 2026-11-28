@@ -222,3 +222,195 @@ def import_deck(payload: dict):
             save_progress_data(progress)
 
     return material
+
+
+# ── Resync (AK-06: minimal diff against note identity) ──
+
+
+def _group_by_note(segments: list[dict]) -> tuple[dict, list]:
+    """Group segments by ``noteId`` preserving order.
+
+    Returns ({noteId: {"fingerprint", "indices", "segments"}}, [noteId...])
+    where ``indices`` are positions in the input list.
+    """
+    grouped: dict = {}
+    order: list = []
+    for idx, seg in enumerate(segments):
+        nid = seg.get("noteId")
+        if nid not in grouped:
+            grouped[nid] = {
+                "fingerprint": seg.get("fingerprint"),
+                "indices": [],
+                "segments": [],
+            }
+            order.append(nid)
+        grouped[nid]["indices"].append(idx)
+        grouped[nid]["segments"].append(seg)
+    return grouped, order
+
+
+def _resync_material(material: dict, notes: list[dict], progress: dict) -> dict | None:
+    """Diff-update one anki material in place.
+
+    New sequence follows the gateway's note order. Per noteId:
+    new → append; fingerprint unchanged → reuse old segments;
+    fingerprint changed → replace with new segments. Missing → removed.
+
+    Progress (if any) is rewritten through the old→new index remap so
+    untouched cards keep every result. Returns per-deck counts, or None
+    when nothing changed (material and progress left untouched).
+    """
+    old_grouped, old_order = _group_by_note(material.get("segments", []))
+    new_segments = anki_converter.convert_notes(notes, material.get("fieldConfig") or {})
+    new_grouped, new_order = _group_by_note(new_segments)
+
+    # old segment index → noteId, for XP anti-refarm bookkeeping below.
+    note_of_old = {
+        old_idx: nid
+        for nid, g in old_grouped.items()
+        for old_idx in g["indices"]
+    }
+
+    idx_map: dict[int, int] = {}
+    built: list[dict] = []
+    added = changed = removed = 0
+    changed_note_ids: list = []
+
+    for nid in new_order:
+        ng = new_grouped[nid]
+        og = old_grouped.get(nid)
+        if og is None:
+            built.extend(ng["segments"])
+            added += 1
+        elif og["fingerprint"] == ng["fingerprint"]:
+            start = len(built)
+            built.extend(og["segments"])
+            for offset, old_idx in enumerate(og["indices"]):
+                idx_map[old_idx] = start + offset
+        else:
+            built.extend(ng["segments"])
+            changed += 1
+            changed_note_ids.append(nid)
+    removed = sum(1 for nid in old_order if nid not in new_grouped)
+
+    if added == 0 and changed == 0 and removed == 0:
+        return None
+
+    material["segments"] = built
+
+    prog = progress.get(material["id"])
+    if prog is not None:
+        old_results = prog.get("segmentResults", [])
+        # XP anti-refarm (AK-06): a changed card whose old segments were
+        # already typed keeps its old fingerprint consumed, and its new
+        # content is consumed too — retyping after the diff reset must not
+        # re-award XP for the same card.
+        typed_changed = {
+            note_of_old[r.get("index")]
+            for r in old_results
+            if note_of_old.get(r.get("index")) in changed_note_ids
+        }
+        awarded: list = list(prog.get("awardedFingerprints", []))
+        for nid in typed_changed:
+            awarded.append(old_grouped[nid]["fingerprint"])
+            ng = new_grouped.get(nid)
+            if ng is not None:
+                awarded.append(ng["fingerprint"])
+        if awarded:
+            prog["awardedFingerprints"] = list(dict.fromkeys(awarded))
+
+        new_results = sorted(
+            (
+                {**r, "index": idx_map[r["index"]]}
+                for r in old_results
+                if r.get("index") in idx_map
+            ),
+            key=lambda r: r["index"],
+        )
+        new_completed = sorted(
+            {
+                idx_map[i]
+                for i in prog.get("completedSegments", [])
+                if i in idx_map
+            }
+        )
+        total = len(built)
+        old_cur = prog.get("currentSegmentIndex", 0)
+        if old_cur in idx_map:
+            new_cur = idx_map[old_cur]
+        else:
+            # Old cursor pointed into a replaced/removed card — continue at
+            # the first not-yet-completed segment.
+            done = set(new_completed)
+            new_cur = next((i for i in range(total) if i not in done), total)
+        prog["segmentResults"] = new_results
+        prog["completedSegments"] = new_completed
+        prog["currentSegmentIndex"] = new_cur
+        prog["isComplete"] = total > 0 and len(new_completed) == total
+
+    return {"added": added, "changed": changed, "removed": removed}
+
+
+@router.post("/resync")
+def resync():
+    """Minimal-diff re-sync of every imported anki material (incl. hidden)."""
+    _require_synced()
+    gateway = get_anki_gateway()
+    store = get_store()
+    progress = load_progress()
+    summary = {"updated": [], "added": 0, "changed": 0, "removed": 0, "skipped": []}
+
+    for material in store.list_all():
+        if material.get("source") != "anki":
+            continue
+        deck_name = material.get("title", "")
+        try:
+            notes = gateway.get_notes(deck_name)
+        except AnkiGatewayError:
+            # Deck vanished upstream — keep the material as-is; removal is
+            # the parent's explicit call (uncheck/delete), not a sync side
+            # effect. Surface it in the summary.
+            summary["skipped"].append(deck_name)
+            continue
+        counts = _resync_material(material, notes, progress)
+        if counts is None:
+            continue
+        # Only segments/content change here; visible/fieldConfig etc. are
+        # preserved (AK-07 compatibility).
+        store.save(material)
+        summary["updated"].append(deck_name)
+        summary["added"] += counts["added"]
+        summary["changed"] += counts["changed"]
+        summary["removed"] += counts["removed"]
+
+    save_progress_data(progress)
+    return summary
+
+
+# ── Deck visibility (AK-07: hide from child, keep progress) ──
+
+
+@router.post("/decks/select")
+def select_deck(payload: dict):
+    deck_name = payload.get("deckName")
+    selected = payload.get("selected")
+    if not deck_name or not isinstance(selected, bool):
+        raise HTTPException(
+            status_code=400, detail="参数缺失：需要 deckName 和 selected"
+        )
+    store = get_store()
+    material = next(
+        (
+            m
+            for m in store.list_all()
+            if m.get("source") == "anki" and m.get("title") == deck_name
+        ),
+        None,
+    )
+    if material is None:
+        raise HTTPException(
+            status_code=404, detail=f"牌组尚未导入：{deck_name}"
+        )
+    material["visible"] = selected
+    store.save(material)
+    return material

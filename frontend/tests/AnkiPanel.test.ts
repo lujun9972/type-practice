@@ -13,6 +13,8 @@ vi.mock("@/api/anki", () => ({
   getAnkiDecks: vi.fn(),
   getImportPreview: vi.fn(),
   importDeck: vi.fn(),
+  resyncAnki: vi.fn(),
+  selectAnkiDeck: vi.fn(),
 }));
 
 vi.mock("@/api/auth", () => ({
@@ -27,6 +29,8 @@ import {
   getAnkiDecks,
   getImportPreview,
   importDeck,
+  resyncAnki,
+  selectAnkiDeck,
 } from "@/api/anki";
 import { clearToken } from "@/api/auth";
 
@@ -77,12 +81,12 @@ const FAKE_IMPORTED_MATERIAL: Material = {
 };
 
 /** Mount panel and drive it through a successful sync so decks are loaded. */
-async function mountWithDecks() {
+async function mountWithDecks(materials: Material[] = []) {
   vi.mocked(triggerAnkiSync).mockResolvedValue(undefined);
   vi.mocked(getAnkiSyncStatus).mockResolvedValue({ state: "success", error: null });
   vi.mocked(getAnkiDecks).mockResolvedValue(FAKE_DECKS);
 
-  const wrapper = mount(AnkiPanel);
+  const wrapper = mount(AnkiPanel, { props: { materials } });
   await vi.runOnlyPendingTimersAsync(); // onMounted getConfig
   await flushPromises();
 
@@ -321,5 +325,160 @@ describe("AnkiPanel — deck import", () => {
     await flushPromises();
     expect(wrapper.find('[data-testid="anki-import-form"]').exists()).toBe(false);
     expect(importDeck).not.toHaveBeenCalled();
+  });
+});
+
+describe("AnkiPanel — resync (AK-06)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.mocked(getConfig).mockResolvedValue(ANKI_CONFIG);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("shows change summary after successful resync and emits changed", async () => {
+    vi.mocked(resyncAnki).mockResolvedValue({
+      updated: ["默认"],
+      added: 5,
+      changed: 2,
+      removed: 1,
+      skipped: [],
+    });
+
+    const wrapper = await mountWithDecks();
+    await wrapper.find('[data-testid="anki-resync-btn"]').trigger("click");
+    await flushPromises();
+
+    expect(resyncAnki).toHaveBeenCalledOnce();
+    const summary = wrapper.find('[data-testid="anki-resync-summary"]');
+    expect(summary.exists()).toBe(true);
+    expect(summary.text()).toContain("新增 5");
+    expect(summary.text()).toContain("更新 2");
+    expect(summary.text()).toContain("删除 1");
+    // Parent notified to refresh the material list.
+    expect(wrapper.emitted("changed")).toBeTruthy();
+  });
+
+  it("shows no-change message when nothing differs", async () => {
+    vi.mocked(resyncAnki).mockResolvedValue({
+      updated: [],
+      added: 0,
+      changed: 0,
+      removed: 0,
+      skipped: [],
+    });
+
+    const wrapper = await mountWithDecks();
+    await wrapper.find('[data-testid="anki-resync-btn"]').trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="anki-resync-summary"]').text()).toContain("内容无变化");
+  });
+
+  it("mentions skipped decks whose upstream deck vanished", async () => {
+    vi.mocked(resyncAnki).mockResolvedValue({
+      updated: [],
+      added: 0,
+      changed: 0,
+      removed: 0,
+      skipped: ["英语"],
+    });
+
+    const wrapper = await mountWithDecks();
+    await wrapper.find('[data-testid="anki-resync-btn"]').trigger("click");
+    await flushPromises();
+
+    const summary = wrapper.find('[data-testid="anki-resync-summary"]');
+    expect(summary.text()).toContain("跳过");
+    expect(summary.text()).toContain("英语");
+  });
+
+  it("shows the error inside the panel when resync fails", async () => {
+    vi.mocked(resyncAnki).mockRejectedValue(new Error("尚未同步，请先点击“立即同步”"));
+
+    const wrapper = await mountWithDecks();
+    await wrapper.find('[data-testid="anki-resync-btn"]').trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="anki-resync-summary"]').exists()).toBe(false);
+    const err = wrapper.find('[data-testid="anki-resync-error"]');
+    expect(err.exists()).toBe(true);
+    expect(err.text()).toContain("尚未同步");
+    expect(wrapper.emitted("changed")).toBeFalsy();
+  });
+});
+
+describe("AnkiPanel — deck visibility checkbox (AK-07)", () => {
+  const IMPORTED_MATERIAL: Material = {
+    id: "anki1",
+    title: "默认",
+    content: "",
+    tags: [],
+    segments: [{ type: "text", content: "今天天气很好。" }],
+    source: "anki",
+    deckId: 1,
+    fieldConfig: {},
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.mocked(getConfig).mockResolvedValue(ANKI_CONFIG);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("imported decks show a checked checkbox; unchecking calls select with false", async () => {
+    const wrapper = await mountWithDecks([IMPORTED_MATERIAL]);
+
+    const checkbox = wrapper.find('[data-testid="anki-select-默认"]');
+    expect(checkbox.exists()).toBe(true);
+    expect((checkbox.element as HTMLInputElement).checked).toBe(true);
+
+    await checkbox.setValue(false);
+    await flushPromises();
+
+    expect(selectAnkiDeck).toHaveBeenCalledWith("默认", false);
+    expect(wrapper.emitted("changed")).toBeTruthy();
+  });
+
+  it("checking a hidden deck calls select with true", async () => {
+    const hidden: Material = { ...IMPORTED_MATERIAL, visible: false };
+    const wrapper = await mountWithDecks([hidden]);
+
+    const checkbox = wrapper.find('[data-testid="anki-select-默认"]');
+    expect((checkbox.element as HTMLInputElement).checked).toBe(false);
+
+    await checkbox.setValue(true);
+    await flushPromises();
+
+    expect(selectAnkiDeck).toHaveBeenCalledWith("默认", true);
+    expect(wrapper.emitted("changed")).toBeTruthy();
+  });
+
+  it("decks without an imported material render no checkbox", async () => {
+    const wrapper = await mountWithDecks([IMPORTED_MATERIAL]);
+
+    expect(wrapper.find('[data-testid="anki-select-默认"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="anki-select-默认::子牌组"]').exists()).toBe(false);
+    expect(selectAnkiDeck).not.toHaveBeenCalled();
+  });
+
+  it("failed select reverts the checkbox and reports via error event", async () => {
+    vi.mocked(selectAnkiDeck).mockRejectedValue(new Error("更新失败"));
+
+    const wrapper = await mountWithDecks([IMPORTED_MATERIAL]);
+    await wrapper.find('[data-testid="anki-select-默认"]').setValue(false);
+    await flushPromises();
+
+    expect(wrapper.emitted("changed")).toBeFalsy();
+    expect(wrapper.emitted("error")).toBeTruthy();
+    const checkbox = wrapper.find('[data-testid="anki-select-默认"]');
+    expect((checkbox.element as HTMLInputElement).checked).toBe(true);
   });
 });

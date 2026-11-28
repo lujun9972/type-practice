@@ -91,3 +91,41 @@ export async function importDeck(
   }
   return res.json();
 }
+
+export interface AnkiResyncSummary {
+  updated: string[];
+  added: number;
+  changed: number;
+  removed: number;
+  skipped: string[];
+}
+
+/** Minimal-diff re-sync of all imported decks (AK-06). */
+export async function resyncAnki(): Promise<AnkiResyncSummary> {
+  const res = await fetch(`${API_BASE}/anki/resync`, {
+    method: "POST",
+    headers: authHeader(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Resync failed (${res.status})`);
+  }
+  return res.json();
+}
+
+/** Show/hide an imported deck's material (AK-07). Returns the material. */
+export async function selectAnkiDeck(
+  deckName: string,
+  selected: boolean,
+): Promise<Material> {
+  const res = await fetch(`${API_BASE}/anki/decks/select`, {
+    method: "POST",
+    headers: { ...authHeader(), "Content-Type": "application/json" },
+    body: JSON.stringify({ deckName, selected }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Select failed (${res.status})`);
+  }
+  return res.json();
+}

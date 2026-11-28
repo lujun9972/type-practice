@@ -4,9 +4,15 @@ import { authHeader } from "./auth";
 
 const API_BASE = "/api";
 
-export async function listMaterials(tag?: string): Promise<Material[]> {
-  const params = tag ? `?tag=${encodeURIComponent(tag)}` : "";
-  const res = await fetch(`${API_BASE}/materials${params}`);
+export async function listMaterials(
+  tag?: string,
+  includeHidden?: boolean,
+): Promise<Material[]> {
+  const params: string[] = [];
+  if (tag) params.push(`tag=${encodeURIComponent(tag)}`);
+  if (includeHidden) params.push("includeHidden=true");
+  const qs = params.length > 0 ? `?${params.join("&")}` : "";
+  const res = await fetch(`${API_BASE}/materials${qs}`);
   return res.json();
 }
 
