@@ -1,5 +1,6 @@
 <template>
   <div class="typing-segment" @click="focusInput">
+    <div v-if="caption" class="segment-caption">{{ caption }}</div>
     <div class="segment-display">
       <template v-if="mode === 'pinyin'">
         <span
@@ -42,12 +43,22 @@ import { TypingEngine } from "@/engine/TypingEngine";
 import { PinyinEngine } from "@/engine/PinyinEngine";
 import type { PinyinTarget } from "@/engine/PinyinEngine";
 
-const props = withDefaults(defineProps<{ text: string; mode?: "typing" | "pinyin" }>(), { mode: "typing" });
+const props = withDefaults(
+  defineProps<{
+    text: string;
+    mode?: "typing" | "pinyin";
+    /** 可选 Caption（如诗题·作者/中译），显示在待打文本上方 */
+    caption?: string;
+    /** Segment 级自带拼音映射（key 单汉字，value 带声调拼音），仅 pinyin 模式消费 */
+    pinyinMap?: Record<string, string>;
+  }>(),
+  { mode: "typing" },
+);
 const emit = defineEmits<{ complete: [] }>();
 
 const inputRef = ref<HTMLInputElement | null>(null);
 const engine = reactive(new TypingEngine(props.text));
-const pinyinEngine = reactive(new PinyinEngine(props.text));
+const pinyinEngine = reactive(new PinyinEngine(props.text, props.pinyinMap));
 
 const pinyinTargets = computed(() => pinyinEngine.targets);
 
@@ -157,6 +168,13 @@ function onInput(e: Event) {
 .typing-segment {
   position: relative;
   cursor: text;
+}
+
+.segment-caption {
+  font-size: 0.9rem;
+  color: #94a3b8;
+  margin-bottom: 0.25rem;
+  letter-spacing: normal;
 }
 
 .segment-display {

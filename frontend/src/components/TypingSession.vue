@@ -20,6 +20,8 @@
             ref="segmentRefs"
             :text="node.content ?? ''"
             :mode="mode"
+            :caption="node.caption"
+            :pinyinMap="node.pinyinMap"
             @complete="onSegmentComplete(textIndexOf(node))"
           />
         </div>
@@ -48,22 +50,27 @@
   </div>
 </template>
 
+<script lang="ts">
+import type { Segment } from "@/api/types";
+
+/**
+ * AK-02: Segment 带可选 Caption 与 Segment 级自带拼音映射。
+ * 普通 Segment[] 因两个可选字段天然兼容，PlayPage 无需改动。
+ */
+export type CaptionedSegment = Segment & {
+  caption?: string;
+  pinyinMap?: Record<string, string>;
+};
+</script>
+
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import TypingSegment from "./TypingSegment.vue";
 import VideoPlayer from "./VideoPlayer.vue";
 import { pinyin as getPinyin } from "pinyin-pro";
 
-interface Segment {
-  type: string;
-  content?: string;
-  url?: string;
-  startTimeMs?: number;
-  endTimeMs?: number;
-}
-
 const props = withDefaults(
-  defineProps<{ segments: Segment[]; skipLimit?: number; startIndex?: number; mode?: "typing" | "pinyin"; videoUrl?: string }>(),
+  defineProps<{ segments: CaptionedSegment[]; skipLimit?: number; startIndex?: number; mode?: "typing" | "pinyin"; videoUrl?: string }>(),
   { skipLimit: 3, startIndex: 0, mode: "typing", videoUrl: "" },
 );
 const emit = defineEmits<{
@@ -97,7 +104,7 @@ const pendingTargetMs = ref<number | null>(null);
  */
 const visibleNodes = computed(() => {
   let textCount = 0;
-  const result: Segment[] = [];
+  const result: CaptionedSegment[] = [];
   for (const seg of props.segments) {
     if (seg.type === "text") {
       if (textCount > unlockedTextIndex.value) break;
@@ -115,7 +122,7 @@ const visibleNodes = computed(() => {
 
 const segmentRefs = ref<InstanceType<typeof TypingSegment>[]>([]);
 
-function textIndexOf(node: Segment): number {
+function textIndexOf(node: CaptionedSegment): number {
   let count = 0;
   for (const seg of props.segments) {
     if (seg === node) return count;

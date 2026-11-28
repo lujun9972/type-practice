@@ -225,6 +225,56 @@ const VIDEO_SEGMENTS = [
   { type: "text", content: "第三段。", startTimeMs: 10000, endTimeMs: 13000 },
 ];
 
+describe("TypingSession — caption", () => {
+  it("passes segment caption down for display above the text", () => {
+    const wrapper = mount(TypingSession, {
+      props: {
+        segments: [{ type: "text", content: "床前明月光", caption: "静夜思·李白" }],
+      },
+    });
+    const cap = wrapper.find(".segment-caption");
+    expect(cap.exists()).toBe(true);
+    expect(cap.text()).toBe("静夜思·李白");
+  });
+
+  it("renders no caption element when segments have no caption (regression)", () => {
+    const wrapper = mount(TypingSession, {
+      props: { segments: THREE_SEGMENTS },
+    });
+    expect(wrapper.find(".segment-caption").exists()).toBe(false);
+  });
+});
+
+describe("TypingSession — pinyinMap hint priority", () => {
+  it("hint uses segment pinyinMap before auto annotation", async () => {
+    const wrapper = mount(TypingSession, {
+      props: {
+        segments: [{ type: "text", content: "还", pinyinMap: { "还": "huán" } }],
+        mode: "pinyin",
+      },
+    });
+    // 打入首字母 "h" 后，hint 应来自自带拼音 huán → 下一个字母 "u"
+    // （自动注音则会是 hái → "a"）
+    const input = wrapper.find(".typing-input");
+    const el = input.element as HTMLInputElement;
+    el.value = "h";
+    await input.trigger("input");
+    await wrapper.find(".btn-hint").trigger("click");
+    expect(wrapper.find(".hint-display").text()).toBe("u");
+  });
+
+  it("renders mapped pinyin annotation in pinyin mode", () => {
+    const wrapper = mount(TypingSession, {
+      props: {
+        segments: [{ type: "text", content: "还乡", pinyinMap: { "还": "huán" } }],
+        mode: "pinyin",
+      },
+    });
+    const annotations = wrapper.findAll(".pinyin-annotation");
+    expect(annotations[0].text()).toBe("huán");
+  });
+});
+
 describe("TypingSession — video continuous playback", () => {
   function mountWithVideo(props = {}) {
     return mount(TypingSession, {

@@ -161,3 +161,47 @@ describe("TypingSegment — pinyin mode", () => {
     expect(wrapper.emitted("complete")).toBeTruthy();
   });
 });
+
+describe("TypingSegment — caption", () => {
+  it("renders caption line above the text when provided", () => {
+    const wrapper = mount(TypingSegment, {
+      props: { text: "床前明月光", caption: "静夜思·李白" },
+    });
+    const cap = wrapper.find(".segment-caption");
+    expect(cap.exists()).toBe(true);
+    expect(cap.text()).toBe("静夜思·李白");
+    // 待打文本仍正常渲染
+    expect(wrapper.findAll(".char")).toHaveLength(5);
+  });
+
+  it("renders no caption element without caption (regression)", () => {
+    const wrapper = mount(TypingSegment, { props: { text: "abc" } });
+    expect(wrapper.find(".segment-caption").exists()).toBe(false);
+  });
+});
+
+describe("TypingSegment — pinyin mode with pinyinMap", () => {
+  it("annotates mapped char with provided pinyin", () => {
+    const wrapper = mount(TypingSegment, {
+      props: { text: "还乡", mode: "pinyin", pinyinMap: { "还": "huán" } },
+    });
+    const annotations = wrapper.findAll(".pinyin-annotation");
+    expect(annotations[0].text()).toBe("huán");
+  });
+
+  it("accepts mapped pinyin letters to complete", async () => {
+    const wrapper = mount(TypingSegment, {
+      props: { text: "还", mode: "pinyin", pinyinMap: { "还": "huán" } },
+    });
+    await typeDirect(wrapper, "huan");
+    expect(wrapper.emitted("complete")).toBeTruthy();
+  });
+
+  it("regression: without pinyinMap behavior unchanged", async () => {
+    const wrapper = mount(TypingSegment, { props: { text: "你", mode: "pinyin" } });
+    const annotations = wrapper.findAll(".pinyin-annotation");
+    expect(annotations[0].text()).toBe("nǐ"); // pinyin-pro auto annotation
+    await typeDirect(wrapper, "ni");
+    expect(wrapper.emitted("complete")).toBeTruthy();
+  });
+});

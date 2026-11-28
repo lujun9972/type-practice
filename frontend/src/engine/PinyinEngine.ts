@@ -15,13 +15,31 @@ export interface PinyinTarget {
   typedCount: number;   // How many letters of matchPinyin have been typed
 }
 
+/**
+ * Strip tone marks from a tone-marked pinyin string.
+ * "huán" → "huan", "lǜ" → "lv" — same normalization as auto annotation.
+ */
+function stripTones(pinyin: string): string {
+  const noTone = pinyin
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, (m) => (m === "̈" ? m : "")) // keep diaeresis for ü
+    .normalize("NFC");
+  return noTone.toLowerCase().replace(/ü/g, "v");
+}
+
 export class PinyinEngine {
   private readonly _targets: PinyinTarget[];
   private _targetIndex = 0;
   private _letterCursor = 0;
 
-  constructor(text: string) {
-    this._targets = [...text].map((char) => this._buildTarget(char));
+  /**
+   * @param pinyinMap optional segment-level pinyin overrides
+   *   (key: single Chinese char, value: tone-marked pinyin, e.g. {"还": "huán"}).
+   *   Mapped chars use this instead of pinyin-pro auto annotation; unmapped chars fall back to auto.
+   */
+  constructor(text: string, pinyinMap?: Record<string, string>) {
+    const map = pinyinMap ?? {};
+    this._targets = [...text].map((char) => this._buildTarget(char, map));
     // Auto-skip punctuation
     for (const t of this._targets) {
       if (t.matchPinyin === "" && t.status !== "correct") {
@@ -30,9 +48,20 @@ export class PinyinEngine {
     }
   }
 
-  private _buildTarget(char: string): PinyinTarget {
+  private _buildTarget(char: string, pinyinMap: Record<string, string>): PinyinTarget {
     // Chinese character
     if (/[\u4e00-\u9fff]/.test(char)) {
+      // Segment-provided pinyin (e.g. from Anki ruby) takes priority over auto annotation
+      const mapped = pinyinMap[char];
+      if (mapped) {
+        return {
+          display: char,
+          pinyin: mapped,
+          matchPinyin: stripTones(mapped),
+          status: "pending",
+          typedCount: 0,
+        };
+      }
       const pinyinWithTone = getPinyin(char, { toneType: "symbol" });
       const pinyinNoTone = getPinyin(char, { toneType: "none" });
       return {

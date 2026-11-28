@@ -159,6 +159,64 @@ describe("PinyinEngine — display info", () => {
   });
 });
 
+describe("PinyinEngine — segment自带拼音 (pinyinMap)", () => {
+  it("uses pinyinMap value instead of auto annotation (tone stripped for matching)", () => {
+    const engine = new PinyinEngine("还", { "还": "huán" });
+    expect(engine.targets[0].pinyin).toBe("huán");
+    expect(engine.targets[0].matchPinyin).toBe("huan");
+    engine.input("h");
+    engine.input("u");
+    engine.input("a");
+    engine.input("n");
+    expect(engine.isComplete).toBe(true);
+    expect(engine.chars[0].status).toBe("correct");
+  });
+
+  it("polyphones: hái and huán each follow their own mapping", () => {
+    const hai = new PinyinEngine("还", { "还": "hái" });
+    const huan = new PinyinEngine("还", { "还": "huán" });
+    expect(hai.targets[0].matchPinyin).toBe("hai");
+    expect(huan.targets[0].matchPinyin).toBe("huan");
+    hai.input("h");
+    huan.input("h");
+    expect(hai.hint()).toBe("a");
+    expect(huan.hint()).toBe("u");
+  });
+
+  it("partial pinyinMap: mapped char overridden, unmapped char falls back to auto", () => {
+    const engine = new PinyinEngine("你好", { "你": "nì" });
+    expect(engine.targets[0].pinyin).toBe("nì");
+    expect(engine.targets[0].matchPinyin).toBe("ni");
+    expect(engine.targets[1].matchPinyin).toBe("hao"); // auto
+  });
+
+  it("pinyinMap value with ü is converted to v for matching", () => {
+    const engine = new PinyinEngine("绿", { "绿": "lǜ" });
+    expect(engine.targets[0].matchPinyin).toBe("lv");
+    engine.input("l");
+    engine.input("v");
+    expect(engine.isComplete).toBe(true);
+  });
+});
+
+describe("PinyinEngine — pinyinMap 回归", () => {
+  it("no pinyinMap behaves exactly as before", () => {
+    const baseline = new PinyinEngine("你好");
+    const withEmptyMap = new PinyinEngine("你好", {});
+    expect(baseline.targets.map((t) => t.matchPinyin)).toEqual(
+      withEmptyMap.targets.map((t) => t.matchPinyin),
+    );
+    expect(baseline.targets[0].matchPinyin).toBe("ni");
+    expect(baseline.targets[1].matchPinyin).toBe("hao");
+  });
+
+  it("pinyinMap with no entry for the text's chars behaves as before", () => {
+    const engine = new PinyinEngine("你好", { "长": "zhǎng" });
+    expect(engine.targets[0].matchPinyin).toBe("ni");
+    expect(engine.targets[1].matchPinyin).toBe("hao");
+  });
+});
+
 describe("PinyinEngine — ü characters accept 'v' input", () => {
   it("绿 (lǜ) accepts 'lv' as typed input", () => {
     const engine = new PinyinEngine("绿");
