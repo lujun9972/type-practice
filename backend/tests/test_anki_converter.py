@@ -132,7 +132,7 @@ class TestMixedMarkup:
 class TestLongTextSplitting:
     """Long text splits into multiple segments with correct distribution."""
 
-    def test_split_distributes_pinyin_caption_noteid_fingerprint(self):
+    def test_split_distributes_pinyin_caption_noteid(self):
         # Three sentences of ~7 chars each -> 3 segments; ruby char only in
         # sentence 2.
         raw = (
@@ -152,15 +152,6 @@ class TestLongTextSplitting:
         assert all(seg["caption"] == "宋诗一首" for seg in result)
         # Shared identity across segments.
         assert all(seg["noteId"] == 1 for seg in result)
-        fps = {seg["fingerprint"] for seg in result}
-        assert len(fps) == 1
-        # Fingerprint covers the cleaned typing text only (not caption).
-        import hashlib
-
-        expected = hashlib.sha256(
-            "春风又绿江南岸。篱落疏疏一径深。树头新绿未成阴。".encode("utf-8")
-        ).hexdigest()
-        assert result[0]["fingerprint"] == expected
 
     def test_segments_are_type_text(self):
         raw = "第一句话。第二句话。第三句话。" * 5

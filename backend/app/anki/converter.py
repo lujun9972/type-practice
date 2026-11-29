@@ -6,7 +6,6 @@ and a field_config dict, returns segment dicts compatible with
 """
 from __future__ import annotations
 
-import hashlib
 import re
 from html import unescape
 
@@ -99,7 +98,6 @@ def convert_notes(notes: list[dict], field_config: dict) -> list[dict]:
         if caption_field:
             caption = _clean_caption(fields.get(caption_field, "")) or None
 
-        fingerprint = hashlib.sha256(typing_text.encode("utf-8")).hexdigest()
         note_id = note["noteId"]
 
         for seg in split_into_segments(typing_text):
@@ -110,6 +108,5 @@ def convert_notes(notes: list[dict], field_config: dict) -> list[dict]:
             if seg_map:
                 out["pinyinMap"] = seg_map
             out["noteId"] = note_id
-            out["fingerprint"] = fingerprint
             segments.append(out)
     return segments

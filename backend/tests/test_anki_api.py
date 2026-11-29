@@ -1207,11 +1207,10 @@ class TestSearchSession:
         # 命中不足 drawCount → 取全部命中（101/102/104，各 1 段）。
         assert sorted({s["noteId"] for s in segments}) == [101, 102, 104]
 
-        # converter 产物：caption / pinyinMap / noteId / fingerprint 保留。
+        # converter 产物：caption / pinyinMap / noteId 保留。
         by_note = {s["noteId"]: s for s in segments}
         assert by_note[101]["caption"] == "静夜思"
         assert by_note[101]["pinyinMap"]["明"] == "míng yuè"
-        assert all(len(s["fingerprint"]) == 64 for s in segments)
         # 103（英语单词卡）不在命中集内。
         assert 103 not in by_note
 

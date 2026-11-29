@@ -11,7 +11,6 @@ export interface Segment {
   caption?: string;
   pinyinMap?: Record<string, string>;
   noteId?: number;
-  fingerprint?: string;
 }
 
 /** Per-note-type field config of an anki-search material. */

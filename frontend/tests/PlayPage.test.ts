@@ -334,8 +334,8 @@ const DYNAMIC_SESSION = {
   materialId: "dyn1",
   title: "每日新卡",
   segments: [
-    { type: "text", content: "床前明月光。", caption: "静夜思", noteId: 101, fingerprint: "f1" },
-    { type: "text", content: "疑是地上霜。", caption: "静夜思", noteId: 102, fingerprint: "f2" },
+    { type: "text", content: "床前明月光。", caption: "静夜思", noteId: 101 },
+    { type: "text", content: "疑是地上霜。", caption: "静夜思", noteId: 102 },
   ],
 };
 
