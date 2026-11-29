@@ -1,3 +1,7 @@
+## 实施 gate
+
+大 feature 实施前，先对 PRD 的核心架构假设做一轮 grill（`~/.claude/skills/grilling`）——本仓库已发生过 PRD 假设错误导致 AK-05~07 大半废弃的返工（ADR 0004）。统一验证入口：`./check.sh`（pytest + vitest + vue-tsc 三合一），完成标准 = check.sh 全绿。
+
 ## Agent skills
 
 ### Issue tracker
@@ -25,8 +29,16 @@ Single-context layout: CONTEXT.md + docs/adr/ at repo root. See `docs/agents/dom
 - Token 存储在服务端内存 (`_valid_tokens` set)，重启后清空
 - 前端用 `sessionStorage` 存 token，标签页关闭即失效
 - **所有调用受保护端点的 API 函数都必须带 `...authHeader()`**（`PUT /api/config` 是已踩过的坑）
+- **`PUT /api/config` 是合并语义（stored config 为底）**——整体 `model_dump()` 覆盖会丢 `adminPasswordHash/adminPasswordSalt`，管理员保存配置即被锁死（已踩坑）
 - 前端收到 "Invalid token" 错误时必须清除 token 并重置认证状态，引导用户重新登录
 - 受保护端点列表：`_PROTECTED_PREFIXES` 元组，新增写端点时记得同步
+
+### Anki 集成
+
+- anki 锁定基准 = **桌面版同代（当前 `anki==26.09.4`，ADR 0003）**；AnkiWeb sync23 协议拒绝旧客户端（400 "missing original size"）
+- full sync 前必须把 `SyncOutput.new_endpoint` 回写 `auth.endpoint`，否则同样 400
+- 改依赖：先改 `backend/pyproject.toml`，再重装 `backend/.venv`（`dev.sh` 优先用 venv 的 uvicorn）——系统 python 里的包不算数
+- AdminPage 素材列表 = **MaterialBrowser 组件**（搜索/过滤/card-actions slot 全在组件内部）——页面级 grep 不到过滤状态不代表未实现
 
 ### IME 输入处理 (TypingSegment)
 

@@ -50,9 +50,24 @@ cmd_start() {
     pstree -p "$MAIN_PID" 2>/dev/null | grep -oP '\(\K[0-9]+' | head -20 > "$PID_FILE" 2>/dev/null || echo "$MAIN_PID" > "$PID_FILE"
 
     if is_running; then
-        echo "Started. Frontend: http://localhost:5173  Backend: http://localhost:8000"
-        echo "Logs: $LOG_FILE"
-        echo "Stop with: $0 stop"
+        # Wait for readiness — vite cold start can take well over 10s.
+        echo -n "Waiting for readiness"
+        for i in $(seq 1 30); do
+            if curl -sf -m 2 http://localhost:8000/api/health >/dev/null 2>&1 \
+               && curl -sf -m 2 -o /dev/null http://localhost:5173/; then
+                echo " ready."
+                echo "Started. Frontend: http://localhost:5173  Backend: http://localhost:8000"
+                echo "Logs: $LOG_FILE"
+                echo "Stop with: $0 stop"
+                exit 0
+            fi
+            echo -n "."
+            sleep 1
+        done
+        echo " timeout."
+        echo "Services not ready after 30s. Last log lines:"
+        tail -20 "$LOG_FILE"
+        exit 1
     else
         echo "Failed to start. Check logs: $LOG_FILE"
         exit 1
