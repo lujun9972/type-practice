@@ -834,7 +834,7 @@ describe("AdminPage — hidden anki materials (AK-07)", () => {
       tags: [],
       content: "",
       segments: [{ type: "text", content: "内容。" }],
-      source: "anki",
+      source: "anki-search",
       visible: false,
     };
     vi.mocked(listMaterials).mockResolvedValue([MOCK_MATERIALS[0], hidden]);
@@ -868,29 +868,29 @@ describe("AdminPage — hidden anki materials (AK-07)", () => {
   });
 });
 
-describe("AdminPage — anki material detail", () => {
+describe("AdminPage — anki-search material detail", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getToken).mockReturnValue("existing-token");
   });
 
-  function ankiMaterial(): Material {
-    // Mirrors the backend payload: no content key, source set.
+  function searchMaterial(): Material {
+    // Mirrors the backend payload: no content, no segments — the play
+    // path synthesizes them from the session endpoint (ADR 0004).
     const mat = {
       id: "anki1",
       title: "默认",
       tags: [],
-      segments: [
-        { type: "text", content: "今天天气很好。", caption: "第三课", noteId: 101, fingerprint: "ab" },
-      ],
-      source: "anki",
+      source: "anki-search",
+      query: "deck:默认",
+      visible: true,
       fieldConfig: { 中文句子: { typingField: "句子", captionField: "题目" } },
     };
     return mat as unknown as Material;
   }
 
-  it("anki detail shows Anki badge and segments, hides edit, keeps delete", async () => {
-    vi.mocked(listMaterials).mockResolvedValue([ankiMaterial()]);
+  it("anki-search detail hides the edit button, keeps delete", async () => {
+    vi.mocked(listMaterials).mockResolvedValue([searchMaterial()]);
     const wrapper = await mountAdmin();
 
     await wrapper.find(".material-card").trigger("click");
@@ -899,10 +899,10 @@ describe("AdminPage — anki material detail", () => {
     const detail = wrapper.find(".detail-view");
     expect(detail.exists()).toBe(true);
     expect(detail.text()).toContain("默认");
-    expect(wrapper.find(".anki-badge").exists()).toBe(true);
-    expect(detail.text()).toContain("今天天气很好。");
-    expect(detail.text()).toContain("第三课");
-    // Content comes from Anki — editing is meaningless, entrance hidden.
+    // The static-Anki badge died with the source === "anki" branch.
+    expect(wrapper.find(".anki-badge").exists()).toBe(false);
+    // Dynamic materials are managed via AnkiPanel's search list —
+    // the generic edit entrance (full title/content overwrite) is hidden.
     expect(wrapper.find(".btn-edit").exists()).toBe(false);
     // Delete stays available.
     expect(wrapper.find(".btn-delete").exists()).toBe(true);

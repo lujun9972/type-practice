@@ -14,16 +14,17 @@
       <button class="btn-back" @click="detailMaterial = null">← 返回列表</button>
       <h2>
         {{ detailMaterial.title }}
-        <span v-if="isAnkiMaterial(detailMaterial)" class="anki-badge">Anki</span>
       </h2>
       <div class="detail-tags">
         <span v-for="tag in detailMaterial.tags" :key="tag" class="tag">{{ tag }}</span>
       </div>
       <div v-if="detailMaterial.content" class="detail-content">{{ detailMaterial.content }}</div>
-      <div class="detail-meta">
+      <!-- anki-search materials carry neither content nor segments in the
+           list payload — only the title/tags above make sense here. -->
+      <div v-if="detailMaterial.content || detailMaterial.segments" class="detail-meta">
         {{ detailMaterial.content ? `${detailMaterial.content.length} 字` : `${detailMaterial.segments.length} 段` }}
       </div>
-      <div class="detail-segments">
+      <div v-if="detailMaterial.segments" class="detail-segments">
         <h3>分段（{{ detailMaterial.segments.length }} 段）</h3>
         <div v-for="(seg, i) in detailMaterial.segments" :key="i" class="preview-segment">
           {{ seg.content }}
@@ -31,7 +32,7 @@
         </div>
       </div>
       <div class="detail-actions">
-        <button v-if="!isAnkiMaterial(detailMaterial)" class="btn-edit" @click="onEdit(detailMaterial)">编辑</button>
+        <button v-if="detailMaterial.source !== 'anki-search'" class="btn-edit" @click="onEdit(detailMaterial)">编辑</button>
         <button v-if="pendingDeleteId !== detailMaterial.id" class="btn-delete" @click="requestDelete(detailMaterial.id)">删除</button>
         <template v-else>
           <span class="confirm-hint">确定删除？</span>
@@ -345,10 +346,6 @@ function handleAuthError(e: unknown): string {
     authenticated.value = false;
   }
   return msg;
-}
-
-function isAnkiMaterial(mat: Material): boolean {
-  return mat.source === "anki";
 }
 
 // AK-07: hidden anki materials (visible === false) are shown in the admin
@@ -695,18 +692,6 @@ h1, h2 {
   margin-bottom: 1rem;
   display: flex;
   gap: 0.4rem;
-}
-
-.anki-badge {
-  display: inline-block;
-  margin-left: 0.5rem;
-  padding: 0.1rem 0.5rem;
-  background: #1e3a5f;
-  border: 1px solid #3b82f6;
-  border-radius: 4px;
-  font-size: 0.75rem;
-  color: #93c5fd;
-  vertical-align: middle;
 }
 
 .preview-caption {

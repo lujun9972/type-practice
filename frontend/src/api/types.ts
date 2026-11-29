@@ -7,14 +7,14 @@ export interface Segment {
   position?: number;
   startTimeMs?: number;
   endTimeMs?: number;
-  /** Anki-imported segments only: */
+  /** anki-search segments only (fields of the note drawn this session): */
   caption?: string;
   pinyinMap?: Record<string, string>;
   noteId?: number;
   fingerprint?: string;
 }
 
-/** Per-note-type field config of an Anki-imported material. */
+/** Per-note-type field config of an anki-search material. */
 export interface AnkiFieldConfigItem {
   typingField: string;
   captionField?: string | null;
@@ -28,15 +28,13 @@ export interface Material {
   segments: Segment[];
   videoUrl?: string;
   /**
-   * Anki-imported materials only. ``content`` is absent in the actual
-   * payload (content lives in segments) — guard with a truthiness check
-   * before using it. ``anki-search`` = dynamic search material (ADR 0004):
-   * its list payload also carries no segments/content — the play path
-   * synthesizes them from the session endpoint.
+   * anki-search materials only (ADR 0004): their payload carries no
+   * ``content``/``segments`` — the play path synthesizes them from the
+   * session endpoint. Guard with a truthiness check before using them.
    */
-  source?: "anki" | "anki-search";
+  source?: "anki-search";
   fieldConfig?: Record<string, AnkiFieldConfigItem>;
-  /** Anki materials only: false = hidden from the child library (AK-07). */
+  /** anki-search materials only: false = hidden from the child library (AK-07). */
   visible?: boolean;
   /** anki-search materials only: the stored query + per-session draw cap. */
   query?: string;
