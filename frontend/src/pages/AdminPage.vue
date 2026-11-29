@@ -202,7 +202,6 @@
     <AnkiPanel
       :materials="materials"
       @error="(msg: string) => { error = handleAuthError(msg) }"
-      @imported="refresh"
       @changed="refresh"
     />
 

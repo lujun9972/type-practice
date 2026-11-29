@@ -28,7 +28,7 @@ class AnkiGateway(ABC):
 
         Raises ``AnkiGatewayError`` on failure (bad credentials, network
         unreachable, ...). On success the gateway internally holds the
-        synced collection for ``list_decks`` / ``get_notes``.
+        synced collection for ``list_decks`` / ``search_notes``.
         """
 
     @abstractmethod
@@ -36,26 +36,8 @@ class AnkiGateway(ABC):
         """Return all decks as ``[{"deckId": int, "name": "A::B", "cardCount": int}, ...]``.
 
         ``name`` is the full deck path (``::``-separated), including
-        intermediate parent decks. ``deckId`` is the stable Anki deck
-        identity — imported materials key on it.
-        """
-
-    @abstractmethod
-    def get_model_fields(self, deck_name: str) -> list[dict]:
-        """Return note types involved in ``deck_name``'s subtree, flattened.
-
-        Each element: ``{"modelName": str, "fieldNames": [str]}`` —
-        field names in schema order. Read from the synced collection's
-        schema (no note values involved).
-        """
-
-    @abstractmethod
-    def get_notes(self, deck_name: str) -> list[dict]:
-        """Return notes of ``deck_name`` and its whole subtree, flattened.
-
-        Each note: ``{"noteId": int, "modelName": str, "fields": dict,
-        "tags": list[str]}`` — sorted by ``noteId`` ascending (Anki
-        creation order).
+        intermediate parent decks. ``cardCount`` covers the deck's whole
+        subtree.
         """
 
     @abstractmethod
@@ -64,10 +46,10 @@ class AnkiGateway(ABC):
 
         ``query`` uses Anki's complete search syntax (``deck:X``,
         ``is:new``, ``tag:y``, field queries, ... — whatever
-        ``find_notes`` accepts), not just the deck-scoped reads of
-        ``get_notes``. Each note dict matches the ``get_notes`` element
-        contract: ``{"noteId": int, "modelName": str, "fields": dict,
-        "tags": list[str]}`` — sorted by ``noteId`` ascending.
+        ``find_notes`` accepts). Each note dict has the shape
+        ``{"noteId": int, "modelName": str, "fields": dict,
+        "tags": list[str]}`` — sorted by ``noteId`` ascending (Anki
+        creation order).
 
         Raises ``AnkiGatewayError`` when there is no synced collection,
         or when ``query`` is not valid search syntax (message includes

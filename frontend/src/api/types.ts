@@ -35,7 +35,6 @@ export interface Material {
    * synthesizes them from the session endpoint.
    */
   source?: "anki" | "anki-search";
-  deckId?: number;
   fieldConfig?: Record<string, AnkiFieldConfigItem>;
   /** Anki materials only: false = hidden from the child library (AK-07). */
   visible?: boolean;

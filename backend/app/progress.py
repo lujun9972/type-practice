@@ -32,44 +32,26 @@ def save_progress(material_id: str, payload: dict):
     progress = load_progress()
     payload["materialId"] = material_id
 
-    # Award XP from newly completed segments.
-    # For anki materials (segments carry a ``fingerprint``), XP is awarded
-    # once per card content identity: ``awardedFingerprints`` is written by
-    # the AK-06 resync diff for cards whose progress it resets, so retyping
-    # reset content cannot re-farm XP. All segments of one note share the
-    # note fingerprint, so this list is read-only here — first-time typing
-    # of sibling segments must still award. Text materials have no
-    # fingerprint → behaviour unchanged.
+    # Award XP from newly completed segments: every result whose index was
+    # not already stored counts exactly once (PlayPage PUTs per segment, so
+    # re-saves of the same index must not re-award).
     old = progress.get(material_id, {})
     old_results = old.get("segmentResults", [])
     new_results = payload.get("segmentResults", [])
     old_indices = {r["index"] for r in old_results}
-    segments = material.get("segments", []) if material else []
-    awarded: list[str] = list(old.get("awardedFingerprints", []))
     total_new_ms = 0
     for result in new_results:
         idx = result["index"]
-        fingerprint = (
-            segments[idx].get("fingerprint")
-            if 0 <= idx < len(segments)
-            else None
-        )
         if idx in old_indices:
             continue  # already counted in a previous save
-        if fingerprint is None or fingerprint not in awarded:
-            xp = result.get("correctChars", 0)
-            if xp > 0:
-                get_stats_store().add_xp(xp)
+        xp = result.get("correctChars", 0)
+        if xp > 0:
+            get_stats_store().add_xp(xp)
         total_new_ms += result.get("timeMs", 0)
 
     if total_new_ms > 0:
         get_stats_store().add_time(total_new_ms // 1000)
 
-    # Carry the resync-written awardedFingerprints forward: PlayPage's
-    # per-segment PUT payload never contains this key, and the assignment
-    # below replaces the stored record wholesale — without this the list
-    # would be lost on the first PUT and re-farming would resume.
-    payload.setdefault("awardedFingerprints", old.get("awardedFingerprints", []))
     progress[material_id] = payload
     save_progress_data(progress)
     return payload

@@ -15,7 +15,7 @@ import {
   type AnkiSearchPreview,
 } from "@/api/anki";
 import { clearToken } from "@/api/auth";
-import { MASKED_PASSWORD, type AnkiFieldConfigItem, type Material } from "@/api/types";
+import { type AnkiFieldConfigItem, type Material } from "@/api/types";
 
 // Materials list (incl. hidden) from AdminPage — filtered down to the
 // saved search materials rendered in the management list below.
@@ -26,10 +26,6 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   error: [msg: string];
-  /** Kept for AdminPage template compatibility; no longer emitted — the
-   * deck-import flow this used to signal was replaced by search strings
-   * (ADR 0004). All list mutations now go through ``changed``. */
-  imported: [];
   /** Material list changed (saved / toggled / deleted) → parent refresh. */
   changed: [];
 }>();
@@ -325,10 +321,17 @@ async function onSubmitSave() {
 }
 
 // ── Saved material list ──
+// Type guard: a material with source "anki-search" carries the search
+// fields (query/drawCount/fieldConfig) on top of the Material shape, so
+// the predicate is sound — no double assertion needed. The predicate type
+// is the intersection because AnkiSearchMaterial alone omits Material's
+// content/segments keys.
+function isSearchMaterial(m: Material): m is AnkiSearchMaterial & Material {
+  return m.source === "anki-search";
+}
+
 const searchMaterials = computed<AnkiSearchMaterial[]>(() =>
-  (props.materials as unknown as AnkiSearchMaterial[]).filter(
-    (m) => m.source === "anki-search",
-  ),
+  props.materials.filter(isSearchMaterial),
 );
 
 // Match size per row: one preview call per material (handful of rows,
@@ -353,7 +356,11 @@ async function loadMatchCount(m: AnkiSearchMaterial) {
   try {
     const p = await getAnkiSearchPreview(m.query);
     matchCounts.value[m.id] = p.matchCount;
-  } catch {
+  } catch (e) {
+    // Same known-pitfall handling as everywhere else: a stale token must
+    // clear auth state even though this is per-row auxiliary info (the
+    // row itself just renders "—").
+    handleAuthError(e);
     matchCounts.value[m.id] = "error";
   }
 }

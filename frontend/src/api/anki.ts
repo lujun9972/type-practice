@@ -2,7 +2,6 @@
 import { authHeader } from "./auth";
 import type {
   AnkiFieldConfigItem,
-  Material,
   Segment,
 } from "./types";
 
@@ -19,17 +18,6 @@ export interface AnkiDeck {
   deckId: number;
   name: string;
   cardCount: number;
-}
-
-export interface AnkiImportPreviewModel {
-  modelName: string;
-  fieldNames: string[];
-  suggestedTypingField: string | null;
-  suggestedCaptionField: string | null;
-}
-
-export interface AnkiImportPreview {
-  models: AnkiImportPreviewModel[];
 }
 
 export async function triggerAnkiSync(): Promise<void> {
@@ -65,72 +53,6 @@ export async function getAnkiDecks(): Promise<AnkiDeck[]> {
   return res.json();
 }
 
-export async function getImportPreview(deckName: string): Promise<AnkiImportPreview> {
-  const res = await fetch(
-    `${API_BASE}/anki/decks/import-preview?deck=${encodeURIComponent(deckName)}`,
-    { headers: authHeader() },
-  );
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || `Import preview failed (${res.status})`);
-  }
-  return res.json();
-}
-
-export async function importDeck(
-  deckName: string,
-  fieldConfig: Record<string, AnkiFieldConfigItem>,
-): Promise<Material> {
-  const res = await fetch(`${API_BASE}/anki/decks/import`, {
-    method: "POST",
-    headers: { ...authHeader(), "Content-Type": "application/json" },
-    body: JSON.stringify({ deckName, fieldConfig }),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || `Import failed (${res.status})`);
-  }
-  return res.json();
-}
-
-export interface AnkiResyncSummary {
-  updated: string[];
-  added: number;
-  changed: number;
-  removed: number;
-  skipped: string[];
-}
-
-/** Minimal-diff re-sync of all imported decks (AK-06). */
-export async function resyncAnki(): Promise<AnkiResyncSummary> {
-  const res = await fetch(`${API_BASE}/anki/resync`, {
-    method: "POST",
-    headers: authHeader(),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || `Resync failed (${res.status})`);
-  }
-  return res.json();
-}
-
-/** Show/hide an imported deck's material (AK-07). Returns the material. */
-export async function selectAnkiDeck(
-  deckName: string,
-  selected: boolean,
-): Promise<Material> {
-  const res = await fetch(`${API_BASE}/anki/decks/select`, {
-    method: "POST",
-    headers: { ...authHeader(), "Content-Type": "application/json" },
-    body: JSON.stringify({ deckName, selected }),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || `Select failed (${res.status})`);
-  }
-  return res.json();
-}
-
 // ── Search materials (ADR 0004) ──
 
 /** One sample card of a preview: model name + cleaned field texts. */
@@ -139,7 +61,7 @@ export interface AnkiSearchSample {
   fields: Record<string, string>;
 }
 
-/** Per-model heuristic pre-fill, same shape as AK-05's import preview. */
+/** Per-model heuristic pre-fill (backend ``_suggest_fields`` output). */
 export interface AnkiSearchSuggestion {
   modelName: string;
   fieldNames: string[];

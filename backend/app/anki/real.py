@@ -106,7 +106,7 @@ class RealAnkiGateway(AnkiGateway):
             self._col = None
             raise AnkiGatewayError(f"Anki 同步失败：{e}") from e
 
-        # Keep the collection open — list_decks/get_notes read from it.
+        # Keep the collection open — list_decks/search_notes read from it.
         self._col = col
 
     # ── Reads (against the synced collection) ─────────────
@@ -117,8 +117,7 @@ class RealAnkiGateway(AnkiGateway):
         result = []
         for deck in decks:
             dids = [deck.id] + [d.id for d in decks if d.name.startswith(deck.name + "::")]
-            # cardCount covers the deck's whole subtree, matching the
-            # flattening semantics of get_notes().
+            # cardCount covers the deck's whole subtree.
             id_list = ",".join(map(str, dids))
             count = col.db.scalar(
                 f"select count() from cards where did in ({id_list})"
@@ -128,58 +127,15 @@ class RealAnkiGateway(AnkiGateway):
             )
         return result
 
-    def get_notes(self, deck_name: str) -> list[dict]:
-        col = self._require_collection()
-        decks = col.decks.all_names_and_ids(include_filtered=False)
-        deck_ids = [
-            d.id
-            for d in decks
-            if d.name == deck_name or d.name.startswith(deck_name + "::")
-        ]
-        if not deck_ids:
-            raise AnkiGatewayError(f"牌组不存在：{deck_name}")
-        id_list = ",".join(map(str, deck_ids))
-        nids = col.db.list(
-            f"select id from notes where id in "
-            f"(select nid from cards where did in ({id_list})) order by id"
-        )
-        return self._read_notes(col, nids)
-
     def search_notes(self, query: str) -> list[dict]:
         col = self._require_collection()
         try:
             nids = col.find_notes(query)
         except Exception as e:
             raise AnkiGatewayError(f"搜索串无效：{e}") from e
-        # Contract parity with get_notes: stable noteId ascending order
-        # (find_notes' own ordering is card-based, not note-based).
+        # Contract: stable noteId ascending order (find_notes' own
+        # ordering is card-based, not note-based).
         return self._read_notes(col, sorted(nids))
-
-    def get_model_fields(self, deck_name: str) -> list[dict]:
-        col = self._require_collection()
-        deck_ids = [
-            d.id
-            for d in col.decks.all_names_and_ids(include_filtered=False)
-            if d.name == deck_name or d.name.startswith(deck_name + "::")
-        ]
-        if not deck_ids:
-            raise AnkiGatewayError(f"牌组不存在：{deck_name}")
-        id_list = ",".join(map(str, deck_ids))
-        mids = col.db.list(
-            f"select distinct mid from notes where id in "
-            f"(select nid from cards where did in ({id_list})) order by mid"
-        )
-        result = []
-        for mid in mids:
-            model = col.models.get(mid)
-            if model:
-                result.append(
-                    {
-                        "modelName": model["name"],
-                        "fieldNames": [f["name"] for f in model["flds"]],
-                    }
-                )
-        return result
 
     def _require_collection(self):
         if self._col is None:
@@ -188,7 +144,7 @@ class RealAnkiGateway(AnkiGateway):
 
     @staticmethod
     def _read_notes(col, nids) -> list[dict]:
-        """Shared note-dict reader for get_notes / search_notes."""
+        """Note-dict reader for search_notes."""
         notes = []
         for nid in nids:
             note = col.get_note(nid)

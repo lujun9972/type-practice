@@ -37,10 +37,10 @@ vi.mock("@/api/anki", () => ({
   triggerAnkiSync: vi.fn(),
   getAnkiSyncStatus: vi.fn(),
   getAnkiDecks: vi.fn(),
-  getImportPreview: vi.fn(),
-  importDeck: vi.fn(),
-  resyncAnki: vi.fn(),
-  selectAnkiDeck: vi.fn(),
+  getAnkiSearchPreview: vi.fn(),
+  saveAnkiSearchMaterial: vi.fn(),
+  updateAnkiSearchMaterial: vi.fn(),
+  deleteAnkiSearchMaterial: vi.fn(),
 }));
 
 vi.mock("@/api/progress", () => ({
@@ -851,14 +851,14 @@ describe("AdminPage — hidden anki materials (AK-07)", () => {
     expect(wrapper.text()).toContain("隐藏牌组");
   });
 
-  it("refresh is wired to the AnkiPanel changed event (resync/visibility)", async () => {
+  it("refresh is wired to the AnkiPanel changed event (save/visibility)", async () => {
     vi.mocked(listMaterials).mockResolvedValue(MOCK_MATERIALS);
     const wrapper = await mountAdmin();
 
     const calls = vi.mocked(listMaterials).mock.calls.length;
     const ankiPanel = wrapper.findComponent(AnkiPanel);
     expect(ankiPanel.exists()).toBe(true);
-    // Emit "changed" from AnkiPanel (resync applied / visibility toggled).
+    // Emit "changed" from AnkiPanel (material saved / visibility toggled).
     ankiPanel.vm.$emit("changed");
     await flushPromises();
 
@@ -875,7 +875,7 @@ describe("AdminPage — anki material detail", () => {
   });
 
   function ankiMaterial(): Material {
-    // Mirrors the backend payload: no content key, source/deckId set.
+    // Mirrors the backend payload: no content key, source set.
     const mat = {
       id: "anki1",
       title: "默认",
@@ -884,7 +884,6 @@ describe("AdminPage — anki material detail", () => {
         { type: "text", content: "今天天气很好。", caption: "第三课", noteId: 101, fingerprint: "ab" },
       ],
       source: "anki",
-      deckId: 1,
       fieldConfig: { 中文句子: { typingField: "句子", captionField: "题目" } },
     };
     return mat as unknown as Material;
