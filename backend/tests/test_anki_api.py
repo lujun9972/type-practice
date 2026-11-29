@@ -954,16 +954,18 @@ class TestRealGatewayVersionGuard:
         from app.anki.real import RealAnkiGateway
 
         gateway = RealAnkiGateway(collection_path=tmp_path / "collection.anki2")
-        monkeypatch.setattr("importlib.metadata.version", lambda name: "26.09.4" if name == "anki" else None)
-        with pytest.raises(AnkiGatewayError, match=r"2\.1\.58.*26\.09\.4"):
+        # 2.1.58 is now the drifted side: AnkiWeb's sync23 endpoint rejects
+        # its requests with 400 "missing original size" (ADR 0003 修订).
+        monkeypatch.setattr("importlib.metadata.version", lambda name: "2.1.58" if name == "anki" else None)
+        with pytest.raises(AnkiGatewayError, match=r"26\.09\.4.*2\.1\.58"):
             gateway.login_and_sync("user@example.com", "not-a-real-password")
 
     def test_matching_version_passes_guard(self, tmp_path, monkeypatch):
-        """Version guard must not fire when anki==2.1.58 (failure later is a different path)."""
+        """Version guard must not fire when anki==26.09.4 (failure later is a different path)."""
         from app.anki.real import RealAnkiGateway
 
         gateway = RealAnkiGateway(collection_path=tmp_path / "collection.anki2")
-        monkeypatch.setattr("importlib.metadata.version", lambda name: "2.1.58" if name == "anki" else None)
+        monkeypatch.setattr("importlib.metadata.version", lambda name: "26.09.4" if name == "anki" else None)
         with pytest.raises(AnkiGatewayError) as exc_info:
             gateway.login_and_sync("user@example.com", "not-a-real-password")
         assert "版本必须" not in str(exc_info.value)

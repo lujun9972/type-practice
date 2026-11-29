@@ -1,13 +1,16 @@
 """RealAnkiGateway — implementation backed by the ``anki`` library.
 
-Locked to anki==2.1.58: AnkiWeb does not validate the client schema, so
+Locked to anki==26.09.4: AnkiWeb does not validate the client schema, so
 mixing client generations silently drops/mangles fields — the server
-version must move in lockstep with the desktop client.
+version must move in lockstep with the desktop client. (2026-11 修订：
+基准原为 2.1.58，但 AnkiWeb 已迁移到 sync23 端点的新协议，要求请求
+携带 original size 元数据，2.1.58 客户端被 400 "missing original size"
+拒绝；26.09.4 与桌面版同代，实测可正常同步。见 ADR 0003。)
 
 The ``anki`` package (Rust backend) is imported lazily so that the app
 still boots (and tests still run with fakes) on machines without it.
 
-Collection sync only — ``sync_media`` is never called.
+Collection sync only — ``sync_media`` is always False.
 
 Requires a writable scratch dir for the local collection cache; each
 sync downloads fresh state, so the file is disposable.
@@ -36,21 +39,21 @@ class RealAnkiGateway(AnkiGateway):
             from anki.collection import Collection
         except ImportError as e:
             raise AnkiGatewayError(
-                "anki 库未安装（需要 anki==2.1.58）"
+                "anki 库未安装（需要 anki==26.09.4）"
             ) from e
 
-        # ADR 0003 lockstep guard: a drifted anki install (e.g. 26.x) changes
-        # sync API signatures and fails in confusing ways mid-sync — fail fast
-        # with an actionable message instead.
+        # ADR 0003 lockstep guard: a drifted anki install changes sync API
+        # signatures and protocol dialect, failing in confusing ways
+        # mid-sync — fail fast with an actionable message instead.
         try:
             from importlib.metadata import version as _pkg_version
 
             installed = _pkg_version("anki")
         except Exception:
             installed = None
-        if installed != "2.1.58":
+        if installed != "26.09.4":
             raise AnkiGatewayError(
-                f"anki 库版本必须为 2.1.58（ADR 0003 lockstep），当前为 {installed or '未知'}，"
+                f"anki 库版本必须为 26.09.4（ADR 0003 lockstep），当前为 {installed or '未知'}，"
                 "请按 backend/pyproject.toml 安装后重试"
             )
 
@@ -62,7 +65,9 @@ class RealAnkiGateway(AnkiGateway):
 
         try:
             auth = col.sync_login(username, password, endpoint=None)
-            output = col.sync_collection(auth)
+            # 26.09.4: sync_media is a required parameter — we pass False
+            # explicitly, which IS the "collection sync only" spec.
+            output = col.sync_collection(auth, sync_media=False)
             # Incremental sync already ran inside sync_collection.
             # FULL_* means server and local diverged irreconcilably;
             # we never push (read-only consumer), so pull instead.
@@ -71,7 +76,19 @@ class RealAnkiGateway(AnkiGateway):
                 output.FULL_DOWNLOAD,
                 output.FULL_UPLOAD,
             ):
-                col.full_download(auth)
+                # Server migrates clients via new_endpoint (sync23); aqt
+                # persists it and uses it for the full sync — without it the
+                # full download hits the legacy endpoint and dies with
+                # 400 "missing original size".
+                if output.new_endpoint:
+                    auth.endpoint = output.new_endpoint
+                # 26.09.4: full_download was replaced by
+                # full_upload_or_download(upload=False), and the collection
+                # must be closed first / reopened after — same sequence as
+                # aqt's full_download().
+                col.close_for_full_sync()
+                col.full_upload_or_download(auth=auth, server_usn=None, upload=False)
+                col.reopen(after_full_sync=True)
         except Exception as e:
             col.close()
             self._col = None

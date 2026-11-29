@@ -29,3 +29,7 @@ The `anki` library is pinned to **2.1.58**, the same generation as the desktop a
 - Memory benefit from typing is passive exposure (copy-typing), not active recall.
 - **Lockstep constraint**: upgrading the desktop Anki requires upgrading the backend `anki` lib to the same generation (and vice versa) — invisible in the code, easy to violate during routine desktop updates.
 - AnkiWeb's old-client protocol support is best-effort with no SLA. Upstream stated (2024-12) there are no plans to block older clients, but this may change; watch official changelogs.
+
+## 版本基准修正（2026-11）
+
+Lockstep 决策本身不变，版本基准由 2.1.58 修正为 **26.09.4**。原因：2.1.58 是 2022-11 发布的旧代客户端，而 AnkiWeb 已迁移到 sync23 端点的新同步协议，要求请求携带新的元数据字段（original size）。实测：2.1.58 客户端同步被服务器以 400 `HttpError { code: 400, context: "missing original size" }` 拒绝；同一账号用 26.09.4 客户端（`new_endpoint: https://sync23.ankiweb.net/`）同步正常。"AnkiWeb 不校验 schema" 仍成立，但 sync 协议本身有代际门槛——旧客户端在握手层就被拒，到不了字段剥离那一步。基准策略从"锁死单一版本"修正为"跟随桌面版当前版本"（2026-11 实测 26.09.4 可同步），桌面版升级时后端 `anki` lib 随之升级，lockstep 守卫（版本不符 fail fast）不变。
