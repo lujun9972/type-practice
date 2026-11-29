@@ -26,12 +26,12 @@ Single-context layout: CONTEXT.md + docs/adr/ at repo root. See `docs/agents/dom
 
 ### 认证 (Auth)
 
-- Token 存储在服务端内存 (`_valid_tokens` set)，重启后清空
+- Token 存储在服务端内存 (`_valid_tokens` set)，重启后清空——**凡建议重启服务（dev.sh stop/start），先提示用户浏览器需重新登录**（已踩坑：重启验证后孩子端全部 401）
 - 前端用 `sessionStorage` 存 token，标签页关闭即失效
 - **所有调用受保护端点的 API 函数都必须带 `...authHeader()`**（`PUT /api/config` 是已踩过的坑）
 - **`PUT /api/config` 是合并语义（stored config 为底）**——整体 `model_dump()` 覆盖会丢 `adminPasswordHash/adminPasswordSalt`，管理员保存配置即被锁死（已踩坑）
 - 前端收到 "Invalid token" 错误时必须清除 token 并重置认证状态，引导用户重新登录
-- 受保护端点列表：`_PROTECTED_PREFIXES` 元组，新增写端点时记得同步
+- 受保护端点列表：`_PROTECTED_PREFIXES` 元组，新增写端点时记得同步；**重构它之前先看 `auth.py` 的 `_CHILD_EXEMPT`**——孩子端 session/award/sync-status 靠它豁免（宽前缀 `("GET","/api/anki")` 会重新拦住孩子端）
 
 ### Anki 集成
 
@@ -39,6 +39,9 @@ Single-context layout: CONTEXT.md + docs/adr/ at repo root. See `docs/agents/dom
 - full sync 前必须把 `SyncOutput.new_endpoint` 回写 `auth.endpoint`，否则同样 400
 - 改依赖：先改 `backend/pyproject.toml`，再重装 `backend/.venv`（`dev.sh` 优先用 venv 的 uvicorn）——系统 python 里的包不算数
 - AdminPage 素材列表 = **MaterialBrowser 组件**（搜索/过滤/card-actions slot 全在组件内部）——页面级 grep 不到过滤状态不代表未实现
+- collection 副本常驻 `backend/data/anki/`（重启存活）：`RealAnkiGateway` 在 `_col` 为 None 且副本文件存在时**惰性重开**供只读——`exists()` 前置检查不可删（anki 26.09.4 的 `Collection(path)` 对缺失路径会静默创建空库）
+- 动态素材 session 端点的放行条件是 `_require_readable_collection()` **复合条件**（副本 mtime OR 进程内 sync flag），不是 `_require_synced()`——家长侧 CRUD 保持 409 语义，勿统一
+- 涉及进程生命周期/持久化状态的改动（重启恢复、缓存重开），必须有跨重启边界的测试——fake 注入「已初始化」实例会把重启路径对整个测试套件隐藏（已踩坑：306 测试全绿但重启即 409）
 
 ### IME 输入处理 (TypingSegment)
 
