@@ -19,6 +19,7 @@ from app.main import (
     _set_stats_store,
     _clear_tokens,
 )
+from app.anki import router as anki_router
 from app.anki.gateway import AnkiGateway, AnkiGatewayError
 from app.anki.router import _reset_sync_state, _rng
 from app.deps import set_anki_gateway
@@ -2124,3 +2125,107 @@ class TestSearchMaterialFullFlow:
         assert client.get(
             f"/api/progress/{material['id']}", headers=_auth_header()
         ).status_code == 404
+
+
+# ── Task 05: stale-while-revalidate on session open ───────────────────
+
+
+def _clear_anki_credentials() -> None:
+    from app.deps import load_config, save_config
+
+    config = load_config()
+    config["anki"] = {}
+    save_config(config)
+
+
+class TestSearchSessionSwr:
+    """打开动态素材时副本过期 → 后台增量 sync（fire-and-forget，响应不等）。
+
+    触发判定全部走可注入探针 ``anki_router._collection_mtime``（真实网关
+    stat 常驻副本，fake 网关没有磁盘副本 → None → 静默跳过）。关键断言
+    依据：``_start_background_sync`` 在请求线程内同步置 ``syncing``，所以
+    「响应后 state 是否变化」是无竞态的触发信号（注意 fake 网关同步瞬时
+    完成时会直接落到 success——所以「未触发」同时以 sync_calls 计数兜底）。
+    ``_search_synced_gateway`` 的 setup 同步本身占 sync_calls[0]。
+    """
+
+    def test_fresh_copy_does_not_trigger_sync(self, monkeypatch):
+        gateway = _search_synced_gateway()
+        material = _create_session_material()
+        monkeypatch.setattr(anki_router, "_collection_mtime", lambda: time.time())
+
+        resp = _get_session(material["id"])
+        assert resp.status_code == 200
+        # 同步触发的第一步（置 syncing）在请求线程内——仍是 success 即未触发。
+        status = client.get("/api/anki/sync/status", headers=_auth_header()).json()
+        assert status["state"] == "success"
+        assert len(gateway.sync_calls) == 1  # 只有 setup 那次，无新增
+
+    def test_stale_copy_triggers_background_sync_and_serves_stale(self, monkeypatch):
+        gateway = _search_synced_gateway(delay=0.3)
+        material = _create_session_material()
+        monkeypatch.setattr(
+            anki_router, "_collection_mtime", lambda: time.time() - 7200
+        )
+
+        resp = _get_session(material["id"])
+        # stale-while-revalidate：打字不等 sync，旧内容照常先返回。
+        assert resp.status_code == 200
+        assert len(resp.json()["segments"]) > 0
+        status = client.get("/api/anki/sync/status", headers=_auth_header()).json()
+        assert status["state"] == "syncing"
+
+        body = _wait_for_state()
+        assert body == {"state": "success", "error": None}
+        # setup + SWR 各一次，凭据复用 trigger_sync 读到的 config 值。
+        assert gateway.sync_calls == [
+            ("user@example.com", "secret"),
+            ("user@example.com", "secret"),
+        ]
+
+    def test_unknown_mtime_skips_swr_silently(self, monkeypatch):
+        gateway = _search_synced_gateway()
+        material = _create_session_material()
+        monkeypatch.setattr(anki_router, "_collection_mtime", lambda: None)
+
+        resp = _get_session(material["id"])
+        assert resp.status_code == 200
+        status = client.get("/api/anki/sync/status", headers=_auth_header()).json()
+        assert status["state"] == "success"
+        assert len(gateway.sync_calls) == 1
+
+    def test_sync_already_running_does_not_start_second_thread(self, monkeypatch):
+        gateway = _search_synced_gateway(delay=0.3)
+        material = _create_session_material()
+        monkeypatch.setattr(
+            anki_router, "_collection_mtime", lambda: time.time() - 7200
+        )
+
+        manual = client.post("/api/anki/sync", headers=_auth_header())
+        assert manual.status_code == 202
+
+        resp = _get_session(material["id"])
+        assert resp.status_code == 200  # SWR 不阻塞，也不叠加线程
+        _wait_for_state()
+        assert len(gateway.sync_calls) == 2  # setup + 手动，SWR 没有再起
+
+    def test_missing_credentials_skips_swr_silently(self, monkeypatch):
+        gateway = _search_synced_gateway()
+        material = _create_session_material()
+        _clear_anki_credentials()
+        monkeypatch.setattr(
+            anki_router, "_collection_mtime", lambda: time.time() - 7200
+        )
+
+        resp = _get_session(material["id"])
+        assert resp.status_code == 200
+        status = client.get("/api/anki/sync/status", headers=_auth_header()).json()
+        assert status["state"] == "success"
+        assert len(gateway.sync_calls) == 1
+
+    def test_real_gateway_exposes_collection_path_property(self, tmp_path):
+        # mtime 探针依赖的只读属性（real.py 的最小暴露）。
+        from app.anki.real import RealAnkiGateway
+
+        gateway = RealAnkiGateway(collection_path=tmp_path / "collection.anki2")
+        assert gateway.collection_path == tmp_path / "collection.anki2"

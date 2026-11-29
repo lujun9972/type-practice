@@ -30,6 +30,18 @@ const MOCK_MATERIALS: Material[] = [
   },
 ];
 
+// anki-search 动态素材：列表 payload 无 segments/content，靠 source 区分。
+const DYNAMIC_MATERIAL: Material = {
+  id: "dyn1",
+  title: "每日新卡",
+  tags: [],
+  content: "",
+  segments: [],
+  source: "anki-search",
+  query: "deck:00.古诗词 is:new",
+  drawCount: 20,
+};
+
 function mountBrowser(props: Record<string, unknown> = {}) {
   return mount(MaterialBrowser, {
     props: { materials: MOCK_MATERIALS, ...props },
@@ -435,5 +447,31 @@ describe("MaterialBrowser — empty state", () => {
     expect(wrapper.find(".empty-filter").exists()).toBe(false);
 
     vi.useRealTimers();
+  });
+});
+
+describe("MaterialBrowser — anki dynamic badge", () => {
+  it("renders Anki 动态 badge on dynamic material cards only", () => {
+    const wrapper = mountBrowser({ materials: [MOCK_MATERIALS[0], DYNAMIC_MATERIAL] });
+
+    const badges = wrapper.findAll(".badge-dynamic");
+    expect(badges).toHaveLength(1);
+    expect(badges[0].text()).toBe("Anki 动态");
+    // 徽标在动态素材自己的卡片上。
+    expect(badges[0].element.closest(".material-card")?.textContent).toContain("每日新卡");
+  });
+
+  it("does not badge normal materials", () => {
+    const wrapper = mountBrowser();
+    expect(wrapper.findAll(".badge-dynamic")).toHaveLength(0);
+  });
+
+  it("dynamic card click still emits select with the material", async () => {
+    const wrapper = mountBrowser({ materials: [DYNAMIC_MATERIAL] });
+    await wrapper.find(".material-card").trigger("click");
+    expect(wrapper.emitted("select")![0][0]).toMatchObject({
+      id: "dyn1",
+      source: "anki-search",
+    });
   });
 });

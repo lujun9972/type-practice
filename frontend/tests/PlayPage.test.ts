@@ -1,8 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createRouter, createMemoryHistory } from "vue-router";
 import PlayPage from "@/pages/PlayPage.vue";
 import type { Material } from "@/api/types";
+import type { AnkiSearchSession, AnkiSyncStatus } from "@/api/anki";
 
 vi.mock("@/api/materials", () => ({
   listMaterials: vi.fn(),
@@ -18,8 +19,25 @@ vi.mock("@/api/progress", () => ({
   getConfig: vi.fn(),
 }));
 
+vi.mock("@/api/anki", () => ({
+  getAnkiSearchSession: vi.fn(),
+  awardAnkiSearchSession: vi.fn(),
+  getAnkiSyncStatus: vi.fn(),
+}));
+
+vi.mock("@/api/auth", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  clearToken: vi.fn(),
+}));
+
 import { listMaterials, getMaterial, fetchUrl, fetchTopic } from "@/api/materials";
 import { getProgress, saveProgress } from "@/api/progress";
+import {
+  getAnkiSearchSession,
+  awardAnkiSearchSession,
+  getAnkiSyncStatus,
+} from "@/api/anki";
+import { clearToken } from "@/api/auth";
 
 const MOCK_MATERIALS: Material[] = [
   {
@@ -296,5 +314,305 @@ describe("PlayPage — progress save", () => {
         segmentResults: [{ index: 0, accuracy: 95, timeMs: 1000, correctChars: 8 }],
       }),
     );
+  });
+});
+
+// ── Task 05: dynamic (anki-search) material integration ──
+
+const DYNAMIC_MATERIAL: Material = {
+  id: "dyn1",
+  title: "每日新卡",
+  tags: [],
+  content: "",
+  segments: [],
+  source: "anki-search",
+  query: "deck:00.古诗词 is:new",
+  drawCount: 20,
+};
+
+const DYNAMIC_SESSION = {
+  materialId: "dyn1",
+  title: "每日新卡",
+  segments: [
+    { type: "text", content: "床前明月光。", caption: "静夜思", noteId: 101, fingerprint: "f1" },
+    { type: "text", content: "疑是地上霜。", caption: "静夜思", noteId: 102, fingerprint: "f2" },
+  ],
+};
+
+describe("PlayPage — dynamic material direct play", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("opens typing directly via session endpoint, skipping continue/restart", async () => {
+    vi.mocked(listMaterials).mockResolvedValue([DYNAMIC_MATERIAL]);
+    vi.mocked(getAnkiSearchSession).mockResolvedValue(DYNAMIC_SESSION);
+    // 即使后端意外存了进度，动态素材也不走 continue/restart。
+    vi.mocked(getProgress).mockResolvedValue({
+      materialId: "dyn1",
+      currentSegmentIndex: 1,
+      completedSegments: [0],
+      segmentResults: [{ index: 0, accuracy: 95, timeMs: 1000, correctChars: 8 }],
+      isComplete: false,
+    });
+
+    const wrapper = await mountPlay();
+    await wrapper.find(".material-card").trigger("click");
+    await flushPromises();
+
+    expect(getAnkiSearchSession).toHaveBeenCalledWith("dyn1");
+    // 动态素材无进度基线：不查进度、无 prompt、直接开打。
+    expect(getProgress).not.toHaveBeenCalled();
+    expect(wrapper.find(".progress-prompt").exists()).toBe(false);
+
+    const session = wrapper.findComponent({ name: "TypingSession" });
+    expect(session.exists()).toBe(true);
+    expect(session.props("segments")).toEqual(DYNAMIC_SESSION.segments);
+    expect(session.props("startIndex")).toBe(0);
+    wrapper.unmount();
+  });
+
+  it("shows loading state while the session is being fetched", async () => {
+    vi.mocked(listMaterials).mockResolvedValue([DYNAMIC_MATERIAL]);
+    let resolveSession!: (v: AnkiSearchSession) => void;
+    vi.mocked(getAnkiSearchSession).mockImplementation(
+      () => new Promise<AnkiSearchSession>((res) => { resolveSession = res; }),
+    );
+
+    const wrapper = await mountPlay();
+    await wrapper.find(".material-card").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find(".dynamic-loading").exists()).toBe(true);
+    expect(wrapper.findComponent({ name: "TypingSession" }).exists()).toBe(false);
+
+    resolveSession(DYNAMIC_SESSION);
+    await flushPromises();
+    expect(wrapper.find(".dynamic-loading").exists()).toBe(false);
+    expect(wrapper.findComponent({ name: "TypingSession" }).exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("load failure shows error and stays on the list", async () => {
+    vi.mocked(listMaterials).mockResolvedValue([DYNAMIC_MATERIAL]);
+    vi.mocked(getAnkiSearchSession).mockRejectedValue(new Error("尚未同步"));
+
+    const wrapper = await mountPlay();
+    await wrapper.find(".material-card").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find(".error-banner").text()).toContain("打开动态素材失败");
+    expect(wrapper.findAll(".material-card").length).toBe(1);
+    wrapper.unmount();
+  });
+});
+
+describe("PlayPage — dynamic material empty state", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("zero-hit session renders empty state page with back button", async () => {
+    vi.mocked(listMaterials).mockResolvedValue([DYNAMIC_MATERIAL]);
+    vi.mocked(getAnkiSearchSession).mockResolvedValue({
+      materialId: "dyn1",
+      title: "每日新卡",
+      segments: [],
+    });
+
+    const wrapper = await mountPlay();
+    await wrapper.find(".material-card").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find(".dynamic-empty").exists()).toBe(true);
+    expect(wrapper.find(".dynamic-empty").text()).toContain("今日任务已完成或无匹配卡片");
+    expect(wrapper.findComponent({ name: "TypingSession" }).exists()).toBe(false);
+
+    // 返回按钮 → 回素材列表。
+    await wrapper.find(".dynamic-empty .btn-back").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".dynamic-empty").exists()).toBe(false);
+    expect(wrapper.findAll(".material-card").length).toBe(1);
+  });
+});
+
+describe("PlayPage — dynamic material award", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("on complete calls award (not saveProgress) and popups awarded XP", async () => {
+    vi.mocked(listMaterials).mockResolvedValue([DYNAMIC_MATERIAL]);
+    vi.mocked(getAnkiSearchSession).mockResolvedValue(DYNAMIC_SESSION);
+    vi.mocked(getProgress).mockResolvedValue(null);
+    // 权威值 15 ≠ 本地和 8+5=13：完成界面必须显示 award 返回值。
+    vi.mocked(awardAnkiSearchSession).mockResolvedValue({ xpAwarded: 15, timeSeconds: 4 });
+
+    const wrapper = await mountPlay();
+    await wrapper.find(".material-card").trigger("click");
+    await flushPromises();
+
+    const session = wrapper.findComponent({ name: "TypingSession" });
+    session.vm.$emit("segment-complete", { index: 0, accuracy: 95, timeMs: 2000, correctChars: 8 });
+    session.vm.$emit("segment-complete", { index: 1, accuracy: 95, timeMs: 2000, correctChars: 5 });
+    session.vm.$emit("complete");
+    await flushPromises();
+
+    expect(saveProgress).not.toHaveBeenCalled();
+    expect(awardAnkiSearchSession).toHaveBeenCalledWith("dyn1", [
+      { correctChars: 8, timeMs: 2000 },
+      { correctChars: 5, timeMs: 2000 },
+    ]);
+
+    // xpPopup 显示 award 的 xpAwarded（+15 XP）。
+    expect(wrapper.find(".xp-popup").exists()).toBe(true);
+    expect(wrapper.find(".xp-popup").text()).toBe("+15 XP");
+
+    // 完成界面照常显示，XP 口径 = award 权威值。
+    expect(wrapper.find(".completion-screen").exists()).toBe(true);
+    expect(wrapper.find(".completion-screen").text()).toContain("+15 XP");
+    wrapper.unmount();
+  });
+
+  it("award failure surfaces error, completion screen still shows", async () => {
+    vi.mocked(listMaterials).mockResolvedValue([DYNAMIC_MATERIAL]);
+    vi.mocked(getAnkiSearchSession).mockResolvedValue(DYNAMIC_SESSION);
+    vi.mocked(getProgress).mockResolvedValue(null);
+    vi.mocked(awardAnkiSearchSession).mockRejectedValue(new Error("Invalid token"));
+
+    const wrapper = await mountPlay();
+    await wrapper.find(".material-card").trigger("click");
+    await flushPromises();
+
+    const session = wrapper.findComponent({ name: "TypingSession" });
+    session.vm.$emit("segment-complete", { index: 0, accuracy: 95, timeMs: 1000, correctChars: 8 });
+    session.vm.$emit("complete");
+    await flushPromises();
+
+    expect(wrapper.find(".completion-screen").exists()).toBe(true);
+    expect(wrapper.find(".error-banner").text()).toContain("XP 发放失败");
+    // Invalid token → 清 token（沿用 handleAuthError 约定）。
+    expect(clearToken).toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("normal materials still save progress (regression guard)", async () => {
+    vi.mocked(listMaterials).mockResolvedValue(MOCK_MATERIALS);
+    vi.mocked(getProgress).mockResolvedValue(null);
+    vi.mocked(getMaterial).mockResolvedValue(MOCK_MATERIALS[0]);
+    vi.mocked(saveProgress).mockResolvedValue({
+      materialId: "mat1",
+      currentSegmentIndex: 1,
+      completedSegments: [0],
+      segmentResults: [{ index: 0, accuracy: 95, timeMs: 1000, correctChars: 8 }],
+      isComplete: false,
+    });
+
+    const wrapper = await mountPlay();
+    await wrapper.find(".material-card").trigger("click");
+    await flushPromises();
+
+    wrapper.findComponent({ name: "TypingSession" }).vm.$emit(
+      "segment-complete", { index: 0, accuracy: 95, timeMs: 1000, correctChars: 8 },
+    );
+    await flushPromises();
+
+    expect(saveProgress).toHaveBeenCalled();
+    expect(awardAnkiSearchSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("PlayPage — SWR toast", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  async function openDynamicSession() {
+    vi.mocked(listMaterials).mockResolvedValue([DYNAMIC_MATERIAL]);
+    vi.mocked(getAnkiSearchSession).mockResolvedValue(DYNAMIC_SESSION);
+    const wrapper = await mountPlay();
+    await wrapper.find(".material-card").trigger("click");
+    await flushPromises();
+    return wrapper;
+  }
+
+  it("toasts 内容已更新 once when a session-period sync completes", async () => {
+    vi.mocked(getAnkiSyncStatus)
+      .mockResolvedValueOnce({ state: "syncing", error: null })
+      .mockResolvedValue({ state: "success", error: null });
+    const wrapper = await openDynamicSession();
+
+    // 后端在 session 响应前就同步置了 syncing → 打开后首轮轮询（立即）
+    // 就能看到 syncing，确定性记住等待。
+    expect(vi.mocked(getAnkiSyncStatus)).toHaveBeenCalledTimes(1);
+    expect(wrapper.find(".update-toast").exists()).toBe(false);
+
+    // 5s 后：syncing → success → 一次性 toast。
+    await vi.advanceTimersByTimeAsync(5000);
+    await flushPromises();
+    expect(wrapper.find(".update-toast").exists()).toBe(true);
+    expect(wrapper.find(".update-toast").text()).toContain("内容已更新");
+
+    // toast 只出一次：watch 已停，不再轮询。
+    const callsAfterToast = vi.mocked(getAnkiSyncStatus).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10000);
+    await flushPromises();
+    expect(vi.mocked(getAnkiSyncStatus).mock.calls.length).toBe(callsAfterToast);
+
+    // 3s 后 toast 自动消失。
+    await vi.advanceTimersByTimeAsync(3000);
+    await flushPromises();
+    expect(wrapper.find(".update-toast").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("does not toast when no sync ran during the session", async () => {
+    vi.mocked(getAnkiSyncStatus).mockResolvedValue({ state: "success", error: null });
+    const wrapper = await openDynamicSession();
+
+    await vi.advanceTimersByTimeAsync(20000);
+    await flushPromises();
+
+    expect(wrapper.find(".update-toast").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("stops polling when leaving the dynamic session", async () => {
+    vi.mocked(getAnkiSyncStatus).mockResolvedValue({ state: "syncing", error: null });
+    const wrapper = await openDynamicSession();
+
+    // 首轮是立即轮询（openDynamicSession 内已 flush）。
+    const callsAfterOpen = vi.mocked(getAnkiSyncStatus).mock.calls.length;
+    expect(callsAfterOpen).toBeGreaterThanOrEqual(1);
+
+    await wrapper.find(".btn-back").trigger("click");
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(20000);
+    await flushPromises();
+
+    expect(vi.mocked(getAnkiSyncStatus).mock.calls.length).toBe(callsAfterOpen);
+  });
+
+  it("an in-flight poll cannot revive the chain after leaving the session", async () => {
+    // 竞态回归：stopSwrWatch 只能清挂起定时器，清不掉正在 await 的 tick——
+    // 若不设防，fetch resolve 后 continuation 会无条件 setTimeout 自我复活。
+    let resolveStatus!: (v: AnkiSyncStatus) => void;
+    vi.mocked(getAnkiSyncStatus).mockImplementation(
+      () => new Promise<AnkiSyncStatus>((res) => { resolveStatus = res; }),
+    );
+    const wrapper = await openDynamicSession();
+    // 首轮轮询已发出且仍 pending（openDynamicSession 只 flush 微任务）。
+    expect(vi.mocked(getAnkiSyncStatus)).toHaveBeenCalledTimes(1);
+
+    // fetch 未决期间离开会话 → onBack → stopSwrWatch。
+    await wrapper.find(".btn-back").trigger("click");
+    await flushPromises();
+
+    // 让 pending 的 fetch resolve：tick 的 continuation 必须发现代际已换
+    // 而直接终止，不再安排下一次轮询。
+    resolveStatus({ state: "syncing", error: null });
+    await flushPromises();
+    expect(vi.mocked(getAnkiSyncStatus)).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(20000);
+    await flushPromises();
+    expect(vi.mocked(getAnkiSyncStatus)).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
   });
 });

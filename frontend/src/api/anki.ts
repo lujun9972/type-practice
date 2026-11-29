@@ -3,6 +3,7 @@ import { authHeader } from "./auth";
 import type {
   AnkiFieldConfigItem,
   Material,
+  Segment,
 } from "./types";
 
 const API_BASE = "/api";
@@ -236,4 +237,59 @@ export async function deleteAnkiSearchMaterial(materialId: string): Promise<void
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || `Delete failed (${res.status})`);
   }
+}
+
+/** One play session of a dynamic material (segments evaluated live). */
+export interface AnkiSearchSession {
+  materialId: string;
+  title: string;
+  /** Empty = no hits / no typing content — the child UI renders the empty state. */
+  segments: Segment[];
+}
+
+/** Per-segment payload of the award call (subset of the client's SegmentResult). */
+export interface AnkiAwardSegmentResult {
+  correctChars: number;
+  timeMs: number;
+}
+
+/** Authoritative payout for one finished dynamic session. */
+export interface AnkiSearchAwardResult {
+  xpAwarded: number;
+  timeSeconds: number;
+}
+
+/** Open a dynamic material: re-run the query, draw and convert live. */
+export async function getAnkiSearchSession(
+  materialId: string,
+): Promise<AnkiSearchSession> {
+  const res = await fetch(
+    `${API_BASE}/anki/search-materials/${encodeURIComponent(materialId)}/session`,
+    { headers: authHeader() },
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `打开失败 (${res.status})`);
+  }
+  return res.json();
+}
+
+/** Award XP + time for one finished dynamic session (full results, no dedup). */
+export async function awardAnkiSearchSession(
+  materialId: string,
+  segmentResults: AnkiAwardSegmentResult[],
+): Promise<AnkiSearchAwardResult> {
+  const res = await fetch(
+    `${API_BASE}/anki/search-materials/${encodeURIComponent(materialId)}/award`,
+    {
+      method: "POST",
+      headers: { ...authHeader(), "Content-Type": "application/json" },
+      body: JSON.stringify({ segmentResults }),
+    },
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Award failed (${res.status})`);
+  }
+  return res.json();
 }

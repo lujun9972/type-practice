@@ -1,7 +1,15 @@
 <template>
   <div>
+    <!-- Error banner (root level: visible in every state incl. completion) -->
+    <div v-if="error" class="error-banner">{{ error }}</div>
+
+    <!-- Dynamic session loading -->
+    <div v-if="loadingDynamic" class="dynamic-loading">
+      <p>加载中...</p>
+    </div>
+
     <!-- Empty state -->
-    <div v-if="materials.length === 0 && !loading" class="empty-state">
+    <div v-else-if="materials.length === 0 && !loading" class="empty-state">
       <h1>Type Practice</h1>
       <p>暂无素材，请先<router-link to="/admin">添加素材</router-link></p>
     </div>
@@ -61,7 +69,6 @@
         </button>
       </form>
 
-      <div v-if="error" class="error-banner">{{ error }}</div>
       <KeepAlive>
         <MaterialBrowser
           :materials="materials"
@@ -69,6 +76,12 @@
           @select="onSelect"
         />
       </KeepAlive>
+    </div>
+
+    <!-- Dynamic material empty state (0 hits / nothing to type) -->
+    <div v-else-if="showDynamicEmpty" class="dynamic-empty">
+      <h2>今日任务已完成或无匹配卡片</h2>
+      <button class="btn-back" @click="onBack">← 返回</button>
     </div>
 
     <!-- Progress prompt -->
@@ -82,7 +95,6 @@
     <!-- Typing session -->
     <div v-else-if="!showCompletion" class="session-area">
       <button class="btn-back" @click="onBack">← 返回</button>
-      <div v-if="xpPopup" class="xp-popup">+{{ xpPopup }} XP</div>
       <TypingSession
         :segments="activeMaterial.segments"
         :start-index="startIndex"
@@ -102,14 +114,26 @@
       </div>
       <button class="btn-home" @click="$router.push('/')">返回主页</button>
     </div>
+
+    <!-- Floating overlays (root level: visible on session AND completion screens) -->
+    <div v-if="xpPopup" class="xp-popup">+{{ xpPopup }} XP</div>
+    <transition name="toast-fade">
+      <div v-if="updateToast" class="update-toast">内容已更新</div>
+    </transition>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from "vue";
+import { ref, computed, onMounted, onUnmounted } from "vue";
 import { listMaterials, getMaterial, fetchUrl, fetchTopic } from "@/api/materials";
 import { getProgress, saveProgress, deleteProgress } from "@/api/progress";
 import { getConfig } from "@/api/progress";
+import {
+  getAnkiSearchSession,
+  awardAnkiSearchSession,
+  getAnkiSyncStatus,
+} from "@/api/anki";
+import { clearToken } from "@/api/auth";
 import type { Material, Progress } from "@/api/types";
 import TypingSession from "@/components/TypingSession.vue";
 import MaterialBrowser from "@/components/MaterialBrowser.vue";
@@ -133,10 +157,18 @@ const completedSegments = ref<number[]>([]);
 const segmentResults = ref<{ index: number; accuracy: number; timeMs: number; correctChars: number }[]>([]);
 const xpPopup = ref(0);
 const showCompletion = ref(false);
+// Dynamic (anki-search) material state (task 05):
+const loadingDynamic = ref(false);
+const showDynamicEmpty = ref(false);
+// Authoritative payout from the award endpoint — overrides the local
+// correctChars sum on the completion screen once the call succeeds.
+const dynamicAwardXp = ref<number | null>(null);
+const updateToast = ref(false);
 
-const totalXpEarned = computed(() =>
-  segmentResults.value.reduce((sum, r) => sum + r.correctChars, 0),
-);
+const totalXpEarned = computed(() => {
+  if (dynamicAwardXp.value !== null) return dynamicAwardXp.value;
+  return segmentResults.value.reduce((sum, r) => sum + r.correctChars, 0);
+});
 
 const startIndex = computed(() => {
   return savedProgress.value?.currentSegmentIndex ?? 0;
@@ -158,9 +190,25 @@ async function refresh() {
 
 onMounted(refresh);
 
+// Same known-pitfall handling as AdminPage/AnkiPanel: a stale token must
+// reset auth state so the user is prompted to log in again.
+function handleAuthError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (msg.includes("Invalid token") || msg.includes("Not authenticated")) {
+    clearToken();
+  }
+  return msg;
+}
+
 async function onSelect(mat: Material) {
+  error.value = "";
+  // Dynamic materials bypass the progress flow entirely: segments come
+  // from the session endpoint, completion pays via award (task 05).
+  if (mat.source === "anki-search") {
+    await openDynamicMaterial(mat);
+    return;
+  }
   try {
-    error.value = "";
     const full = (mat.segments && mat.segments.length > 0) ? mat : await getMaterial(mat.id);
     activeMaterial.value = full;
 
@@ -175,9 +223,94 @@ async function onSelect(mat: Material) {
       segmentResults.value = [];
     }
   } catch (e) {
-    error.value = "加载素材失败：" + (e instanceof Error ? e.message : String(e));
+    error.value = "加载素材失败：" + handleAuthError(e);
   }
 }
+
+async function openDynamicMaterial(mat: Material) {
+  try {
+    loadingDynamic.value = true;
+    const session = await getAnkiSearchSession(mat.id);
+    // In-memory synthesis — never fetched/stored like a normal material.
+    activeMaterial.value = { ...mat, segments: session.segments };
+    savedProgress.value = null;
+    showPrompt.value = false;
+    showCompletion.value = false;
+    completedSegments.value = [];
+    segmentResults.value = [];
+    dynamicAwardXp.value = null;
+    // 0 hits and empty field config both land here (backend returns
+    // segments: [] for both — one empty state covers them).
+    showDynamicEmpty.value = session.segments.length === 0;
+    // Opening may have triggered a stale-while-revalidate sync.
+    startSwrWatch();
+  } catch (e) {
+    error.value = "打开动态素材失败：" + handleAuthError(e);
+  } finally {
+    loadingDynamic.value = false;
+  }
+}
+
+// ── Stale-while-revalidate watch ──
+// Polls sync/status while a dynamic session is open. The backend flips
+// state to "syncing" synchronously when it kicks off the background sync
+// (before the session response returns), so the FIRST poll right after
+// open deterministically observes it; a later syncing→success transition
+// seen during the session means content was revalidated → toast once and
+// stop watching (never per-sync spam).
+//
+// A generation counter guards against the stop-during-flight race:
+// stopSwrWatch only clears the pending timer, but a tick already awaiting
+// getAnkiSyncStatus() would otherwise resume and setTimeout itself back
+// to life. stop bumps the generation; the tick's continuation re-checks
+// it after every await and dies silently on mismatch.
+const SWR_POLL_MS = 5000;
+let swrTimer: ReturnType<typeof setTimeout> | null = null;
+let swrGeneration = 0;
+let swrSawSyncing = false;
+let swrToastTimer: ReturnType<typeof setTimeout> | null = null;
+
+function startSwrWatch() {
+  stopSwrWatch();
+  swrSawSyncing = false;
+  const generation = swrGeneration;
+  const tick = async () => {
+    try {
+      const status = await getAnkiSyncStatus();
+      if (generation !== swrGeneration) return;
+      if (status.state === "syncing") {
+        swrSawSyncing = true;
+      } else if (status.state === "success" && swrSawSyncing) {
+        showUpdateToast();
+        return; // one toast per dynamic session — stop watching
+      }
+    } catch {
+      // Best-effort polling: transient failures just skip a beat.
+    }
+    if (generation !== swrGeneration) return;
+    swrTimer = setTimeout(tick, SWR_POLL_MS);
+  };
+  void tick();
+}
+
+function stopSwrWatch() {
+  swrGeneration += 1;
+  if (swrTimer) {
+    clearTimeout(swrTimer);
+    swrTimer = null;
+  }
+}
+
+function showUpdateToast() {
+  updateToast.value = true;
+  if (swrToastTimer) clearTimeout(swrToastTimer);
+  swrToastTimer = setTimeout(() => { updateToast.value = false; }, 3000);
+}
+
+onUnmounted(() => {
+  stopSwrWatch();
+  if (swrToastTimer) clearTimeout(swrToastTimer);
+});
 
 function onContinue() {
   if (savedProgress.value) {
@@ -235,17 +368,50 @@ function onBack() {
   savedProgress.value = null;
   showPrompt.value = false;
   showCompletion.value = false;
+  showDynamicEmpty.value = false;
   xpPopup.value = 0;
+  stopSwrWatch();
 }
 
-function onComplete() {
+async function onComplete() {
   showCompletion.value = true;
+  // Typing is over — the SWR watch no longer applies.
+  stopSwrWatch();
+  // Dynamic sessions pay through the award endpoint (full session, no
+  // progress baseline); normal materials already got per-segment XP.
+  if (activeMaterial.value?.source === "anki-search") {
+    await awardDynamicSession();
+  }
+}
+
+async function awardDynamicSession() {
+  const mat = activeMaterial.value;
+  if (!mat) return;
+  try {
+    const result = await awardAnkiSearchSession(
+      mat.id,
+      segmentResults.value.map((r) => ({
+        correctChars: r.correctChars,
+        timeMs: r.timeMs,
+      })),
+    );
+    dynamicAwardXp.value = result.xpAwarded;
+    xpPopup.value = result.xpAwarded;
+    setTimeout(() => { xpPopup.value = 0; }, 1500);
+  } catch (e) {
+    // Keep the completion screen — only the payout display is affected.
+    error.value = "XP 发放失败：" + handleAuthError(e);
+  }
 }
 
 async function onSegmentComplete(result: { index: number; accuracy: number; timeMs: number; correctChars: number }) {
   if (!activeMaterial.value) return;
   completedSegments.value.push(result.index);
   segmentResults.value.push(result);
+
+  // Dynamic materials have no progress record and no per-segment payout —
+  // the whole session is awarded once it completes (awardDynamicSession).
+  if (activeMaterial.value.source === "anki-search") return;
 
   const totalTextSegments = activeMaterial.value.segments.filter((s) => s.type === "text").length;
   const nextIndex = result.index + 1;
@@ -288,6 +454,46 @@ h1 {
 
 .empty-state a {
   color: #93c5fd;
+}
+
+.dynamic-loading {
+  text-align: center;
+  padding: 3rem 1rem;
+  color: #888;
+}
+
+.dynamic-empty {
+  text-align: center;
+  padding: 3rem 1rem;
+}
+
+.dynamic-empty h2 {
+  color: #aaa;
+  margin-bottom: 2rem;
+}
+
+.update-toast {
+  position: fixed;
+  top: 12%;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #16a34a;
+  color: #fff;
+  font-size: 1rem;
+  padding: 0.5rem 1.2rem;
+  border-radius: 10px;
+  z-index: 100;
+  pointer-events: none;
+}
+
+.toast-fade-enter-active,
+.toast-fade-leave-active {
+  transition: opacity 0.4s ease;
+}
+
+.toast-fade-enter-from,
+.toast-fade-leave-to {
+  opacity: 0;
 }
 
 .btn-back {

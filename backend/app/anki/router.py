@@ -8,6 +8,7 @@ from __future__ import annotations
 import random
 import re
 import threading
+import time
 import uuid
 
 from fastapi import APIRouter, HTTPException, Query
@@ -55,6 +56,22 @@ def _run_sync(username: str, password: str) -> None:
         _sync_state["error"] = f"同步失败：{e}"
 
 
+def _start_background_sync(username: str, password: str) -> None:
+    """Set state and launch _run_sync in a daemon thread.
+
+    Shared by the manual trigger and the session endpoint's
+    stale-while-revalidate. State flips to ``syncing`` synchronously in
+    the caller's thread — before ``thread.start()`` — so "did the state
+    change" is a race-free signal that a sync was kicked off.
+    """
+    global _sync_thread
+    _sync_state["state"] = "syncing"
+    _sync_state["error"] = None
+    thread = threading.Thread(target=_run_sync, args=(username, password), daemon=True)
+    _sync_thread = thread
+    thread.start()
+
+
 @router.post("/sync", status_code=202)
 def trigger_sync():
     config = load_config()
@@ -69,12 +86,7 @@ def trigger_sync():
     if _sync_state["state"] == "syncing":
         raise HTTPException(status_code=409, detail="同步正在进行中")
 
-    _sync_state["state"] = "syncing"
-    _sync_state["error"] = None
-    thread = threading.Thread(target=_run_sync, args=(username, password), daemon=True)
-    global _sync_thread
-    _sync_thread = thread
-    thread.start()
+    _start_background_sync(username, password)
     return {"started": True}
 
 
@@ -639,6 +651,51 @@ def delete_search_material(material_id: str):
 # the OS entropy pool.
 _rng = random.Random()
 
+# Stale-while-revalidate: a collection copy older than this triggers a
+# background incremental sync when the child opens a dynamic material;
+# typing is served from the stale copy without waiting (task 05).
+_SWR_STALE_SECONDS = 3600
+
+
+def _collection_mtime() -> float | None:
+    """mtime of the resident collection copy; None when unknowable.
+
+    Only the real gateway keeps an on-disk copy — fakes (tests) have no
+    ``collection_path``, and an unreadable/missing path is also None:
+    SWR silently skips instead of blocking typing. Module-level so tests
+    can monkeypatch the probe.
+    """
+    try:
+        path = getattr(get_anki_gateway(), "collection_path", None)
+        if path is None:
+            return None
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _maybe_swr_revalidate() -> None:
+    """Kick off a background sync when the collection copy is stale.
+
+    Called by the session endpoint before serving (stale) segments. The
+    response never waits for the thread; the child UI watches
+    /sync/status during dynamic sessions and toasts once on the
+    syncing→success transition. A sync already running (manual or a
+    previous SWR) is never duplicated; missing credentials or an
+    unreadable mtime silently skip the whole thing.
+    """
+    if _sync_state["state"] == "syncing":
+        return
+    mtime = _collection_mtime()
+    if mtime is None or (time.time() - mtime) <= _SWR_STALE_SECONDS:
+        return
+    anki_cfg = load_config().get("anki", {})
+    username = anki_cfg.get("username", "")
+    password = anki_cfg.get("password", "")
+    if not username or not password:
+        return
+    _start_background_sync(username, password)
+
 
 @router.get("/search-materials/{material_id}/session")
 def get_search_session(material_id: str):
@@ -653,6 +710,7 @@ def get_search_session(material_id: str):
     store = get_store()
     material = _get_search_material(store, material_id)
     _require_synced()
+    _maybe_swr_revalidate()
     try:
         notes = get_anki_gateway().search_notes(material["query"])
     except AnkiGatewayError as e:

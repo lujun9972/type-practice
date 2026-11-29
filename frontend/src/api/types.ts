@@ -30,13 +30,18 @@ export interface Material {
   /**
    * Anki-imported materials only. ``content`` is absent in the actual
    * payload (content lives in segments) — guard with a truthiness check
-   * before using it.
+   * before using it. ``anki-search`` = dynamic search material (ADR 0004):
+   * its list payload also carries no segments/content — the play path
+   * synthesizes them from the session endpoint.
    */
-  source?: "anki";
+  source?: "anki" | "anki-search";
   deckId?: number;
   fieldConfig?: Record<string, AnkiFieldConfigItem>;
   /** Anki materials only: false = hidden from the child library (AK-07). */
   visible?: boolean;
+  /** anki-search materials only: the stored query + per-session draw cap. */
+  query?: string;
+  drawCount?: number;
 }
 
 export interface TopicOptions {

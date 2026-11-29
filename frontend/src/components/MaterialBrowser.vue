@@ -40,7 +40,10 @@
           class="material-card"
           @click="emit('select', mat)"
         >
-          <h3>{{ mat.title }}</h3>
+          <h3>
+            {{ mat.title }}
+            <span v-if="mat.source === 'anki-search'" class="badge-dynamic">Anki 动态</span>
+          </h3>
           <div class="tags">
             <span v-for="tag in mat.tags" :key="tag" class="tag">{{ tag }}</span>
           </div>
@@ -337,6 +340,18 @@ function onRandom() {
 
 .material-card h3 {
   margin: 0 0 0.5rem;
+}
+
+.badge-dynamic {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 0.4rem;
+  padding: 0.1rem 0.45rem;
+  background: linear-gradient(135deg, #7c3aed, #8b5cf6);
+  border-radius: 4px;
+  font-size: 0.7rem;
+  font-weight: normal;
+  color: #ede9fe;
 }
 
 .tags {

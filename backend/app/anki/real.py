@@ -34,6 +34,16 @@ class RealAnkiGateway(AnkiGateway):
         self._collection_path = collection_path
         self._col = None  # anki.collection.Collection after successful sync
 
+    @property
+    def collection_path(self) -> Path:
+        """Read-only path of the resident collection copy.
+
+        The session endpoint stats this for stale-while-revalidate
+        (task 05): an mtime older than the threshold kicks off a
+        fire-and-forget background sync.
+        """
+        return self._collection_path
+
     # ── Sync ──────────────────────────────────────────────
 
     def login_and_sync(self, username: str, password: str) -> None:
