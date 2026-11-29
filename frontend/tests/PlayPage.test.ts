@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createRouter, createMemoryHistory } from "vue-router";
 import PlayPage from "@/pages/PlayPage.vue";
-import type { Material } from "@/api/types";
+import type { Material, SegmentResult } from "@/api/types";
 import type { AnkiSearchSession, AnkiSyncStatus } from "@/api/anki";
 
 vi.mock("@/api/materials", () => ({
@@ -38,6 +38,15 @@ import {
   getAnkiSyncStatus,
 } from "@/api/anki";
 import { clearToken } from "@/api/auth";
+
+/** Single source for segment-complete payloads — shape locked by SegmentResult. */
+const makeResult = (overrides: Partial<SegmentResult> = {}): SegmentResult => ({
+  index: 0,
+  accuracy: 95,
+  timeMs: 1000,
+  correctChars: 8,
+  ...overrides,
+});
 
 const MOCK_MATERIALS: Material[] = [
   {
@@ -304,14 +313,14 @@ describe("PlayPage — progress save", () => {
     await flushPromises();
 
     const session = wrapper.findComponent({ name: "TypingSession" });
-    session.vm.$emit("segment-complete", { index: 0, accuracy: 95, timeMs: 1000, correctChars: 8 });
+    session.vm.$emit("segment-complete", makeResult());
     await flushPromises();
 
     expect(saveProgress).toHaveBeenCalledWith(
       expect.objectContaining({
         materialId: "mat1",
         completedSegments: [0],
-        segmentResults: [{ index: 0, accuracy: 95, timeMs: 1000, correctChars: 8 }],
+        segmentResults: [makeResult()],
       }),
     );
   });
@@ -447,15 +456,15 @@ describe("PlayPage — dynamic material award", () => {
     await flushPromises();
 
     const session = wrapper.findComponent({ name: "TypingSession" });
-    session.vm.$emit("segment-complete", { index: 0, accuracy: 95, timeMs: 2000, correctChars: 8 });
-    session.vm.$emit("segment-complete", { index: 1, accuracy: 95, timeMs: 2000, correctChars: 5 });
+    session.vm.$emit("segment-complete", makeResult({ timeMs: 2000 }));
+    session.vm.$emit("segment-complete", makeResult({ index: 1, timeMs: 2000, correctChars: 5 }));
     session.vm.$emit("complete");
     await flushPromises();
 
     expect(saveProgress).not.toHaveBeenCalled();
     expect(awardAnkiSearchSession).toHaveBeenCalledWith("dyn1", [
-      { correctChars: 8, timeMs: 2000 },
-      { correctChars: 5, timeMs: 2000 },
+      makeResult({ timeMs: 2000 }),
+      makeResult({ index: 1, timeMs: 2000, correctChars: 5 }),
     ]);
 
     // xpPopup 显示 award 的 xpAwarded（+15 XP）。
@@ -479,7 +488,7 @@ describe("PlayPage — dynamic material award", () => {
     await flushPromises();
 
     const session = wrapper.findComponent({ name: "TypingSession" });
-    session.vm.$emit("segment-complete", { index: 0, accuracy: 95, timeMs: 1000, correctChars: 8 });
+    session.vm.$emit("segment-complete", makeResult());
     session.vm.$emit("complete");
     await flushPromises();
 
@@ -507,7 +516,7 @@ describe("PlayPage — dynamic material award", () => {
     await flushPromises();
 
     wrapper.findComponent({ name: "TypingSession" }).vm.$emit(
-      "segment-complete", { index: 0, accuracy: 95, timeMs: 1000, correctChars: 8 },
+      "segment-complete", makeResult(),
     );
     await flushPromises();
 

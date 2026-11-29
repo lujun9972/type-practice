@@ -134,7 +134,7 @@ import {
   getAnkiSyncStatus,
 } from "@/api/anki";
 import { clearToken } from "@/api/auth";
-import type { Material, Progress } from "@/api/types";
+import type { Material, Progress, SegmentResult } from "@/api/types";
 import TypingSession from "@/components/TypingSession.vue";
 import MaterialBrowser from "@/components/MaterialBrowser.vue";
 
@@ -154,7 +154,7 @@ const error = ref("");
 const savedProgress = ref<Progress | null>(null);
 const showPrompt = ref(false);
 const completedSegments = ref<number[]>([]);
-const segmentResults = ref<{ index: number; accuracy: number; timeMs: number; correctChars: number }[]>([]);
+const segmentResults = ref<SegmentResult[]>([]);
 const xpPopup = ref(0);
 const showCompletion = ref(false);
 // Dynamic (anki-search) material state (task 05):
@@ -388,13 +388,7 @@ async function awardDynamicSession() {
   const mat = activeMaterial.value;
   if (!mat) return;
   try {
-    const result = await awardAnkiSearchSession(
-      mat.id,
-      segmentResults.value.map((r) => ({
-        correctChars: r.correctChars,
-        timeMs: r.timeMs,
-      })),
-    );
+    const result = await awardAnkiSearchSession(mat.id, segmentResults.value);
     dynamicAwardXp.value = result.xpAwarded;
     xpPopup.value = result.xpAwarded;
     setTimeout(() => { xpPopup.value = 0; }, 1500);
@@ -404,7 +398,7 @@ async function awardDynamicSession() {
   }
 }
 
-async function onSegmentComplete(result: { index: number; accuracy: number; timeMs: number; correctChars: number }) {
+async function onSegmentComplete(result: SegmentResult) {
   if (!activeMaterial.value) return;
   completedSegments.value.push(result.index);
   segmentResults.value.push(result);

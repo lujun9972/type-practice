@@ -51,7 +51,7 @@
 </template>
 
 <script lang="ts">
-import type { Segment } from "@/api/types";
+import type { Segment, SegmentResult } from "@/api/types";
 
 /**
  * AK-02: Segment 带可选 Caption 与 Segment 级自带拼音映射。
@@ -75,7 +75,7 @@ const props = withDefaults(
 );
 const emit = defineEmits<{
   complete: [];
-  "segment-complete": [result: { index: number; accuracy: number; timeMs: number; correctChars: number }];
+  "segment-complete": [result: SegmentResult];
 }>();
 
 const unlockedTextIndex = ref(props.startIndex);

@@ -3,6 +3,7 @@ import { authHeader } from "./auth";
 import type {
   AnkiFieldConfigItem,
   Segment,
+  SegmentResult,
 } from "./types";
 
 const API_BASE = "/api";
@@ -169,12 +170,6 @@ export interface AnkiSearchSession {
   segments: Segment[];
 }
 
-/** Per-segment payload of the award call (subset of the client's SegmentResult). */
-export interface AnkiAwardSegmentResult {
-  correctChars: number;
-  timeMs: number;
-}
-
 /** Authoritative payout for one finished dynamic session. */
 export interface AnkiSearchAwardResult {
   xpAwarded: number;
@@ -199,7 +194,7 @@ export async function getAnkiSearchSession(
 /** Award XP + time for one finished dynamic session (full results, no dedup). */
 export async function awardAnkiSearchSession(
   materialId: string,
-  segmentResults: AnkiAwardSegmentResult[],
+  segmentResults: SegmentResult[],
 ): Promise<AnkiSearchAwardResult> {
   const res = await fetch(
     `${API_BASE}/anki/search-materials/${encodeURIComponent(materialId)}/award`,
