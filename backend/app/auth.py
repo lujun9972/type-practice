@@ -49,6 +49,17 @@ _PROTECTED_PREFIXES = (
     ("DELETE", "/api/anki"),
 )
 
+# 孩子端会话端点豁免 admin 保护（method, path_prefix, path_suffix）。
+# 动态素材的打开/打字主流程若要求 admin token，服务端 token 存内存
+# （重启即清空）且 PlayPage 无登录引导 → 家长重启后孩子端硬阻断 401。
+# 普通素材主流程（GET /api/materials、GET /api/progress）本就不受保护，
+# 动态素材端点与其对齐；管理端点（CRUD/preview/decks/sync）保持保护。
+_CHILD_EXEMPT = (
+    ("GET", "/api/anki/search-materials/", "/session"),
+    ("POST", "/api/anki/search-materials/", "/award"),
+    ("GET", "/api/anki/sync/status", "/status"),
+)
+
 
 async def auth_middleware(request: Request, call_next):
     from starlette.responses import JSONResponse
@@ -64,6 +75,10 @@ async def auth_middleware(request: Request, call_next):
             break
     else:
         return await call_next(request)
+
+    for m, prefix, suffix in _CHILD_EXEMPT:
+        if m == method and path.startswith(prefix) and path.endswith(suffix):
+            return await call_next(request)
 
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):

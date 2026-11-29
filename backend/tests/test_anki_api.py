@@ -141,7 +141,16 @@ def _anki_env(tmp_path):
 
 
 def _setup_admin_password():
+    """Set the admin password, or just log in if it is already set.
+
+    Idempotent on purpose: helpers like ``_save_anki_credentials`` call
+    this again after the test body may already have set the password
+    (e.g. via an earlier ``_setup_admin_password()`` call), and the
+    setup endpoint rejects repeats with 409.
+    """
     resp = client.post("/api/auth/setup", json={"password": "admin-pass"})
+    if resp.status_code == 409:
+        resp = client.post("/api/auth/login", json={"password": "admin-pass"})
     assert resp.status_code == 200
     return resp.json()["token"]
 
@@ -180,10 +189,12 @@ class TestAuthProtection:
         resp = client.post("/api/anki/sync")
         assert resp.status_code == 401
 
-    def test_status_without_token_returns_401(self):
+    def test_status_without_token_returns_200(self):
+        # sync/status 已豁免 admin 保护：PlayPage 的 SWR watch（孩子端，
+        # 无 token）轮询它驱动「内容已更新」toast（见 auth.py _CHILD_EXEMPT）。
         _setup_admin_password()
         resp = client.get("/api/anki/sync/status")
-        assert resp.status_code == 401
+        assert resp.status_code == 200
 
     def test_decks_without_token_returns_401(self):
         _setup_admin_password()
@@ -1101,21 +1112,57 @@ def _award(material_id: str, segment_results: list[dict]):
     )
 
 
-class TestSearchSessionAuth:
-    """session / award 端点在 admin 保护前缀内（auth.py 未改）。"""
+class TestChildEndpointAuth:
+    """孩子端会话端点豁免 admin 保护；管理端点保持保护。
 
-    def test_session_without_token_returns_401(self):
-        _setup_admin_password()
-        assert client.get(
-            "/api/anki/search-materials/x/session"
-        ).status_code == 401
+    背景：动态素材的打开/打字主流程曾要求 admin token，而服务端 token
+    存内存（重启即清空）、PlayPage 无登录引导 → 家长重启服务后孩子端
+    硬阻断 401「Not authenticated」。普通素材主流程（GET /api/materials、
+    GET /api/progress）本就不受保护——动态素材端点与其对齐。
+    豁免清单见 auth.py ``_CHILD_EXEMPT``。
+    """
 
-    def test_award_without_token_returns_401(self):
+    def test_session_without_token_serves_dynamic_material(self):
         _setup_admin_password()
-        resp = client.post(
-            "/api/anki/search-materials/x/award", json={"segmentResults": []}
+        _search_synced_gateway()
+        material = _create_session_material()
+        _rng.seed(7)
+        resp = client.get(
+            f"/api/anki/search-materials/{material['id']}/session"
         )
-        assert resp.status_code == 401
+        assert resp.status_code == 200
+        assert resp.json()["segments"]
+
+    def test_award_without_token_awards_xp(self):
+        _setup_admin_password()
+        _search_synced_gateway()
+        material = _create_session_material()
+        resp = client.post(
+            f"/api/anki/search-materials/{material['id']}/award",
+            json={"segmentResults": [{"correctChars": 5, "timeMs": 3000}]},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["xpAwarded"] == 5
+
+    def test_sync_status_without_token_returns_200(self):
+        _setup_admin_password()
+        assert client.get("/api/anki/sync/status").status_code == 200
+
+    def test_admin_endpoints_still_require_token(self):
+        _setup_admin_password()
+        assert client.get("/api/anki/search-materials").status_code == 401
+        assert (
+            client.get(
+                "/api/anki/search-materials/preview",
+                params={"query": "deck:X"},
+            ).status_code
+            == 401
+        )
+        assert client.get("/api/anki/decks").status_code == 401
+        assert client.post("/api/anki/sync").status_code == 401
+        assert client.post(
+            "/api/anki/search-materials", json={"query": "deck:X"}
+        ).status_code == 401
 
 
 class TestSearchSession:
