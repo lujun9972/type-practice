@@ -85,12 +85,17 @@ def _parse_vtt(content: str) -> list[dict]:
 
 def _decode_bytes(raw: bytes) -> str:
     detected = chardet.detect(raw)
-    encoding = detected.get("encoding") or "utf-8"
-    try:
-        return raw.decode(encoding)
-    except (UnicodeDecodeError, LookupError):
-        pass
-    for fallback in ("gbk", "gb2312", "big5", "latin-1"):
+    encoding = detected.get("encoding")
+    confidence = detected.get("confidence") or 0.0
+    # Single-byte encodings (TIS-620, latin-1, ...) decode almost any byte
+    # sequence "successfully", so a low-confidence guess produces mojibake
+    # instead of an exception — only trust confident detections.
+    if encoding and confidence >= 0.5:
+        try:
+            return raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            pass
+    for fallback in ("utf-8", "gbk", "gb2312", "big5", "latin-1"):
         try:
             return raw.decode(fallback)
         except (UnicodeDecodeError, LookupError):
