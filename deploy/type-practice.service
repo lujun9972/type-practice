@@ -25,8 +25,9 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/github/type-practice/backend
-ExecStartPre=/usr/bin/mkdir -p %h/github/type-practice/run
 ExecStart=%h/github/type-practice/backend/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+# run/ 目录须在启动前存在（append: 打开失败 = 启动失败；不能靠 ExecStartPre
+# 创建——它的 stdout 同样走 append）。README 首次部署步骤 3 含此 mkdir。
 StandardOutput=append:%h/github/type-practice/run/app.log
 StandardError=append:%h/github/type-practice/run/app.log
 Restart=on-failure

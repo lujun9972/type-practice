@@ -25,9 +25,10 @@
      "beautifulsoup4>=4.12" "chardet>=6.0" "readability-lxml>=0.8.4"
    ```
 
-3. **装 unit 并启动**：
+3. **装 unit 并启动**（`run/` 目录须先存在——unit 的日志 append 到 `run/app.log`，目录缺失 = 启动失败）：
 
    ```bash
+   mkdir -p ~/github/type-practice/run
    cp deploy/type-practice.service ~/.config/systemd/user/
    systemctl --user daemon-reload
    systemctl --user enable --now type-practice
