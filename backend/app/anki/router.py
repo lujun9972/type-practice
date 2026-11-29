@@ -414,3 +414,217 @@ def select_deck(payload: dict):
     material["visible"] = selected
     store.save(material)
     return material
+
+
+# ── Search materials (ADR 0004: store the query, evaluate live) ──
+
+# The search string is the material's identity; the match set is NEVER
+# stored — every read (preview / play) re-evaluates against the resident
+# collection copy.
+_SEARCH_SOURCE = "anki-search"
+_DEFAULT_DRAW_COUNT = 20
+
+
+def _validate_draw_count(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise HTTPException(status_code=400, detail="drawCount 必须是正整数")
+    return value
+
+
+def _validate_field_config(value) -> dict:
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=400, detail="fieldConfig 必须是对象")
+    return value
+
+
+def _raise_for_search_error(e: AnkiGatewayError) -> HTTPException:
+    """Map a gateway failure during search_notes to 400 vs 409.
+
+    The real gateway marks invalid search syntax with ``搜索串无效：...``
+    — that is the caller's input problem (400, fixable in the form).
+    Everything else (no synced collection, credentials, network) means
+    the environment is not ready (409).
+    """
+    if "搜索串无效" in str(e):
+        return HTTPException(status_code=400, detail=str(e))
+    return HTTPException(status_code=409, detail=str(e))
+
+
+def _find_search_material(store, query: str) -> dict | None:
+    return next(
+        (
+            m
+            for m in store.list_all()
+            if m.get("source") == _SEARCH_SOURCE and m.get("query") == query
+        ),
+        None,
+    )
+
+
+def _get_search_material(store, material_id: str) -> dict:
+    material = store.get(material_id)
+    if material is None or material.get("source") != _SEARCH_SOURCE:
+        raise HTTPException(
+            status_code=404, detail=f"搜索素材不存在：{material_id}"
+        )
+    return material
+
+
+@router.post("/search-materials")
+def create_search_material(payload: dict):
+    """Create a search material; the same query updates the existing one.
+
+    The query is evaluated first: 0 matches and invalid syntax are
+    rejected (400), an unsynced collection is 409. Only the config is
+    stored — no notes, no segments, no progress (ADR 0004: dynamic
+    materials have none).
+    """
+    _require_synced()
+
+    query = payload.get("query")
+    if not isinstance(query, str) or not query.strip():
+        raise HTTPException(status_code=400, detail="参数缺失：需要 query")
+    query = query.strip()
+
+    title = payload.get("title")
+    if title is not None and not isinstance(title, str):
+        raise HTTPException(status_code=400, detail="title 必须是字符串")
+    if "drawCount" in payload:
+        _validate_draw_count(payload["drawCount"])
+    if "fieldConfig" in payload:
+        _validate_field_config(payload["fieldConfig"])
+
+    try:
+        notes = get_anki_gateway().search_notes(query)
+    except AnkiGatewayError as e:
+        raise _raise_for_search_error(e) from e
+    if not notes:
+        raise HTTPException(
+            status_code=400, detail=f"搜索串无匹配卡片：{query}"
+        )
+
+    store = get_store()
+    existing = _find_search_material(store, query)
+    material = existing or {
+        "id": uuid.uuid4().hex[:12],
+        "source": _SEARCH_SOURCE,
+        "query": query,
+        "tags": [],
+        "visible": True,
+    }
+    material["title"] = (
+        payload.get("title") or (existing["title"] if existing else query)
+    )
+    if "drawCount" in payload:
+        material["drawCount"] = payload["drawCount"]
+    elif not existing:
+        material["drawCount"] = _DEFAULT_DRAW_COUNT
+    if "fieldConfig" in payload:
+        material["fieldConfig"] = payload["fieldConfig"]
+    elif not existing:
+        material["fieldConfig"] = {}
+    store.save(material)
+    return material
+
+
+@router.get("/search-materials")
+def list_search_materials(includeHidden: bool = False):
+    """Search materials; hidden ones need includeHidden (same as materials)."""
+    materials = [
+        m
+        for m in get_store().list_all()
+        if m.get("source") == _SEARCH_SOURCE
+    ]
+    if not includeHidden:
+        materials = [m for m in materials if m.get("visible") is not False]
+    return materials
+
+
+@router.get("/search-materials/preview")
+def preview_search(query: str = Query(...)):
+    """Live preview of a query: match count + samples + heuristic pre-fill.
+
+    Preview is exploratory — 0 matches is a valid answer (the save-time
+    rejection happens in POST). ``suggestedFieldConfig`` reuses AK-05's
+    ``_suggest_fields`` output shape so the admin UI can pre-fill the
+    same field-config form as deck import.
+    """
+    _require_synced()
+
+    q = query.strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="参数缺失：需要 query")
+
+    try:
+        notes = get_anki_gateway().search_notes(q)
+    except AnkiGatewayError as e:
+        raise _raise_for_search_error(e) from e
+
+    samples = [
+        {
+            "modelName": note.get("modelName", ""),
+            "fields": {
+                name: anki_converter._clean_field(text)[0]
+                for name, text in (note.get("fields") or {}).items()
+            },
+        }
+        for note in notes[:3]
+    ]
+
+    # One suggestion entry per model in the match set. fieldNames come
+    # from the note dicts — the gateway builds ``fields`` from
+    # ``note.items()``, which preserves the model's schema order.
+    suggested = []
+    seen_models: set = set()
+    for note in notes:
+        model_name = note.get("modelName", "")
+        if model_name in seen_models:
+            continue
+        seen_models.add(model_name)
+        pseudo_model = {
+            "modelName": model_name,
+            "fieldNames": list((note.get("fields") or {}).keys()),
+        }
+        suggested.append(_suggest_fields(pseudo_model, notes))
+
+    return {
+        "matchCount": len(notes),
+        "samples": samples,
+        "suggestedFieldConfig": suggested,
+    }
+
+
+@router.put("/search-materials/{material_id}")
+def update_search_material(material_id: str, payload: dict):
+    """Update attributes of one search material (partial merge by id)."""
+    store = get_store()
+    material = _get_search_material(store, material_id)
+
+    # Validate everything before mutating — store.get() returns the live
+    # stored dict, and a half-applied update must never survive a 400.
+    updates: dict = {}
+    if "title" in payload:
+        title = payload["title"]
+        if not isinstance(title, str) or not title.strip():
+            raise HTTPException(status_code=400, detail="title 不能为空")
+        updates["title"] = title.strip()
+    if "drawCount" in payload:
+        updates["drawCount"] = _validate_draw_count(payload["drawCount"])
+    if "fieldConfig" in payload:
+        updates["fieldConfig"] = _validate_field_config(payload["fieldConfig"])
+    if "visible" in payload:
+        visible = payload["visible"]
+        if not isinstance(visible, bool):
+            raise HTTPException(status_code=400, detail="visible 必须是布尔值")
+        updates["visible"] = visible
+
+    material.update(updates)
+    store.save(material)
+    return material
+
+
+@router.delete("/search-materials/{material_id}", status_code=204)
+def delete_search_material(material_id: str):
+    store = get_store()
+    _get_search_material(store, material_id)
+    store.delete(material_id)

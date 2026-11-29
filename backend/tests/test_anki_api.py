@@ -113,7 +113,8 @@ class FakeAnkiGateway(AnkiGateway):
         """Simplified Anki search: ``deck:X`` (subtree), ``tag:y``,
         ``is:new`` — tokens AND-combine, results sorted by noteId.
 
-        Any other token raises AnkiGatewayError: the fake only models the
+        Any other token raises AnkiGatewayError carrying the real gateway's
+        invalid-query marker ("搜索串无效"): the fake only models the
         syntax subset the tests use (the real gateway accepts the full
         AnkiWeb grammar and rejects invalid queries the same way).
         """
@@ -133,7 +134,7 @@ class FakeAnkiGateway(AnkiGateway):
             return lambda n: wanted in n.get("tags", [])
         if token == "is:new":
             return lambda n: n["noteId"] in self.new_note_ids
-        raise AnkiGatewayError(f"fake gateway 不支持的搜索语法：{token}")
+        raise AnkiGatewayError(f"搜索串无效：fake gateway 不支持的搜索语法：{token}")
 
     def _deck_of(self, note: dict) -> str:
         return self.note_decks.get(note["noteId"], "")
@@ -1228,3 +1229,512 @@ class TestRealGatewaySearchNotes:
         gateway = real.RealAnkiGateway(collection_path=tmp_path / "collection.anki2")
         with pytest.raises(AnkiGatewayError):
             gateway.search_notes("deck:X")
+
+
+# ── Task 02: search-material CRUD + save-time live preview ────────────
+
+
+def _search_notes() -> list[dict]:
+    """Fresh notes for search-material tests (no cross-test mutation).
+
+    Decks (via note_decks): 101/104 in 00.古诗词, 102 in its subtree
+    00.古诗词::上册, 103 in 英语. 102 is is:new and tagged 诗.
+    """
+    return [
+        {
+            "noteId": 101,
+            "modelName": "中文句子",
+            "fields": {
+                "题目": "静夜思",
+                "句子": "床前<ruby>明月<rt>míng yuè</rt></ruby>光。",
+                "拼音注音": "",
+            },
+            "tags": [],
+        },
+        {
+            "noteId": 102,
+            "modelName": "中文句子",
+            "fields": {"题目": "春晓", "句子": "春眠不觉晓。", "拼音注音": ""},
+            "tags": ["诗"],
+        },
+        {
+            "noteId": 103,
+            "modelName": "单词卡",
+            "fields": {"Front": "apple", "Back": "<b>苹果</b>"},
+            "tags": [],
+        },
+        {
+            "noteId": 104,
+            "modelName": "中文句子",
+            "fields": {"题目": "悯农", "句子": "锄禾日当午。", "拼音注音": ""},
+            "tags": [],
+        },
+    ]
+
+
+def _search_synced_gateway(**kwargs) -> FakeAnkiGateway:
+    """Synced gateway preloaded with _search_notes() in 00.古诗词 (+ subtree)."""
+    defaults = dict(
+        notes=_search_notes(),
+        note_decks={
+            101: "00.古诗词",
+            102: "00.古诗词::上册",
+            103: "英语",
+            104: "00.古诗词",
+        },
+        new_note_ids={102},
+    )
+    defaults.update(kwargs)
+    return _synced_gateway(**defaults)
+
+
+def _create_search_material(query="deck:00.古诗词", **overrides) -> dict:
+    payload = {"query": query, **overrides}
+    resp = client.post(
+        "/api/anki/search-materials", json=payload, headers=_auth_header()
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+class TestSearchMaterialAuth:
+    """admin 保护前缀覆盖 /api/anki/search-materials* 全部新端点。"""
+
+    def test_post_create_without_token_returns_401(self):
+        _setup_admin_password()
+        resp = client.post(
+            "/api/anki/search-materials", json={"query": "deck:默认"}
+        )
+        assert resp.status_code == 401
+
+    def test_get_list_without_token_returns_401(self):
+        _setup_admin_password()
+        assert client.get("/api/anki/search-materials").status_code == 401
+
+    def test_get_preview_without_token_returns_401(self):
+        _setup_admin_password()
+        resp = client.get(
+            "/api/anki/search-materials/preview",
+            params={"query": "deck:默认"},
+        )
+        assert resp.status_code == 401
+
+    def test_put_without_token_returns_401(self):
+        _setup_admin_password()
+        resp = client.put(
+            "/api/anki/search-materials/someid", json={"title": "x"}
+        )
+        assert resp.status_code == 401
+
+    def test_delete_without_token_returns_401(self):
+        _setup_admin_password()
+        assert (
+            client.delete("/api/anki/search-materials/someid").status_code == 401
+        )
+
+
+class TestCreateSearchMaterial:
+    """POST /api/anki/search-materials — create-or-update by query."""
+
+    def test_create_with_defaults(self):
+        _search_synced_gateway()
+        material = _create_search_material()
+
+        assert material["source"] == "anki-search"
+        assert material["query"] == "deck:00.古诗词"
+        assert material["title"] == "deck:00.古诗词"  # 默认 title = query
+        assert material["visible"] is True
+        assert material["drawCount"] == 20
+        assert material["fieldConfig"] == {}
+        # 命中集不落库：没有 segments/notes，只存配置。
+        assert "segments" not in material
+        assert "notes" not in material
+
+        # 同一 store：孩子端通用素材列表可见。
+        materials = client.get("/api/materials").json()
+        assert [m["id"] for m in materials] == [material["id"]]
+
+    def test_create_with_overrides(self):
+        _search_synced_gateway()
+        fc = {"中文句子": {"typingField": "句子", "captionField": "题目"}}
+        material = _create_search_material(
+            query="deck:00.古诗词 is:new",
+            title="每日新卡",
+            drawCount=10,
+            fieldConfig=fc,
+        )
+        assert material["query"] == "deck:00.古诗词 is:new"
+        assert material["title"] == "每日新卡"
+        assert material["drawCount"] == 10
+        assert material["fieldConfig"] == fc
+
+    def test_zero_matches_rejected_400_and_nothing_saved(self):
+        _search_synced_gateway()
+        resp = client.post(
+            "/api/anki/search-materials",
+            json={"query": "deck:00.古诗词 tag:不存在"},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 400
+        assert "无匹配" in resp.json()["detail"]
+        assert client.get("/api/materials").json() == []
+
+    def test_missing_or_blank_query_returns_400(self):
+        _search_synced_gateway()
+        for payload in ({}, {"query": ""}, {"query": "   "}):
+            resp = client.post(
+                "/api/anki/search-materials",
+                json=payload,
+                headers=_auth_header(),
+            )
+            assert resp.status_code == 400, payload
+
+    def test_invalid_query_returns_400(self):
+        _search_synced_gateway()
+        resp = client.post(
+            "/api/anki/search-materials",
+            json={"query": "deck:00.古诗词 is:bogus"},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 400
+        assert "搜索串无效" in resp.json()["detail"]
+
+    def test_before_sync_returns_409(self):
+        _setup_admin_password()
+        resp = client.post(
+            "/api/anki/search-materials",
+            json={"query": "deck:默认"},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 409
+        assert "同步" in resp.json()["detail"]
+
+    def test_bad_draw_count_returns_400(self):
+        _search_synced_gateway()
+        for bad in (0, -1, 1.5, "很多", True):
+            resp = client.post(
+                "/api/anki/search-materials",
+                json={"query": "deck:00.古诗词", "drawCount": bad},
+                headers=_auth_header(),
+            )
+            assert resp.status_code == 400, bad
+
+    def test_same_query_updates_existing_reusing_id(self):
+        _search_synced_gateway()
+        first = _create_search_material(title="旧标题", drawCount=5)
+
+        updated = _create_search_material(title="每日新卡")
+
+        assert updated["id"] == first["id"]  # 复用 id（动态素材无进度可清）
+        assert updated["title"] == "每日新卡"  # 按请求更新
+        assert updated["drawCount"] == 5  # 无传保持原值
+
+        # 没有重复创建：仍然只有一条。
+        admin = client.get(
+            "/api/anki/search-materials?includeHidden=true",
+            headers=_auth_header(),
+        ).json()
+        assert [m["id"] for m in admin] == [first["id"]]
+
+    def test_resave_with_now_zero_hits_rejected_and_existing_kept(self):
+        gateway = _search_synced_gateway()
+        created = _create_search_material()
+
+        # 上游命中集清空后按原 query 重存 → 拒绝，原素材保留。
+        gateway.notes = []
+        resp = client.post(
+            "/api/anki/search-materials",
+            json={"query": "deck:00.古诗词"},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 400
+        admin = client.get(
+            "/api/anki/search-materials?includeHidden=true",
+            headers=_auth_header(),
+        ).json()
+        assert [m["id"] for m in admin] == [created["id"]]
+
+
+class TestListSearchMaterials:
+    """GET /api/anki/search-materials — child default hides, admin includeHidden."""
+
+    def test_list_returns_only_search_materials(self):
+        _search_synced_gateway()
+        created = _create_search_material()
+        # 同 store 里的其他素材不进这个列表。
+        client.post(
+            "/api/materials",
+            json={"title": "普通", "tags": "", "content": "内容。"},
+            headers=_auth_header(),
+        )
+        resp = client.get(
+            "/api/anki/search-materials", headers=_auth_header()
+        )
+        assert [m["id"] for m in resp.json()] == [created["id"]]
+
+    def test_hidden_filtered_by_default_and_included_with_flag(self):
+        _search_synced_gateway()
+        a = _create_search_material(title="A")
+        b = _create_search_material(
+            query="deck:00.古诗词 is:new", title="B"
+        )
+        client.put(
+            f"/api/anki/search-materials/{b['id']}",
+            json={"visible": False},
+            headers=_auth_header(),
+        )
+
+        # 孩子端默认（不带 includeHidden）：hidden 不可见。
+        child = client.get(
+            "/api/anki/search-materials", headers=_auth_header()
+        ).json()
+        assert [m["id"] for m in child] == [a["id"]]
+
+        # AdminPage includeHidden：全量，且带 visible=False。
+        admin = client.get(
+            "/api/anki/search-materials?includeHidden=true",
+            headers=_auth_header(),
+        ).json()
+        assert sorted(m["id"] for m in admin) == sorted([a["id"], b["id"]])
+        by_id = {m["id"]: m for m in admin}
+        assert by_id[b["id"]]["visible"] is False
+        assert by_id[a["id"]]["visible"] is True
+
+
+class TestUpdateSearchMaterial:
+    """PUT /api/anki/search-materials/{id} — partial attribute update."""
+
+    def _create(self, **overrides) -> dict:
+        _search_synced_gateway()
+        return _create_search_material(**overrides)
+
+    def test_partial_update_changes_only_given_fields(self):
+        material = self._create(title="原标题", drawCount=7)
+        resp = client.put(
+            f"/api/anki/search-materials/{material['id']}",
+            json={"title": "新标题"},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 200
+        updated = resp.json()
+        assert updated["title"] == "新标题"
+        assert updated["drawCount"] == 7
+        assert updated["query"] == "deck:00.古诗词"
+        assert updated["fieldConfig"] == {}
+
+    def test_update_visible_hides_from_child_list(self):
+        material = self._create()
+        resp = client.put(
+            f"/api/anki/search-materials/{material['id']}",
+            json={"visible": False},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 200
+        assert resp.json()["visible"] is False
+
+        child = client.get(
+            "/api/anki/search-materials", headers=_auth_header()
+        ).json()
+        assert child == []
+        admin = client.get(
+            "/api/anki/search-materials?includeHidden=true",
+            headers=_auth_header(),
+        ).json()
+        assert [m["visible"] for m in admin] == [False]
+
+    def test_update_draw_count_and_field_config(self):
+        material = self._create()
+        fc = {"中文句子": {"typingField": "句子", "captionField": "题目"}}
+        resp = client.put(
+            f"/api/anki/search-materials/{material['id']}",
+            json={"drawCount": 30, "fieldConfig": fc},
+            headers=_auth_header(),
+        )
+        updated = resp.json()
+        assert updated["drawCount"] == 30
+        assert updated["fieldConfig"] == fc
+
+    def test_update_unknown_id_returns_404(self):
+        _search_synced_gateway()
+        resp = client.put(
+            "/api/anki/search-materials/nosuch",
+            json={"title": "x"},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 404
+
+    def test_update_non_search_material_returns_404(self):
+        _search_synced_gateway()
+        other = client.post(
+            "/api/materials",
+            json={"title": "普通", "tags": "", "content": "内容。"},
+            headers=_auth_header(),
+        ).json()
+        resp = client.put(
+            f"/api/anki/search-materials/{other['id']}",
+            json={"title": "劫持"},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 404
+        # 原素材未被改动。
+        assert (
+            client.get(f"/api/materials/{other['id']}").json()["title"] == "普通"
+        )
+
+    def test_update_bad_values_return_400(self):
+        material = self._create()
+        for payload in (
+            {"visible": "yes"},
+            {"drawCount": 0},
+            {"drawCount": True},
+            {"fieldConfig": []},
+            {"title": ""},
+        ):
+            resp = client.put(
+                f"/api/anki/search-materials/{material['id']}",
+                json=payload,
+                headers=_auth_header(),
+            )
+            assert resp.status_code == 400, payload
+
+
+class TestDeleteSearchMaterial:
+    """DELETE /api/anki/search-materials/{id}."""
+
+    def test_delete_removes_material(self):
+        _search_synced_gateway()
+        material = _create_search_material()
+
+        resp = client.delete(
+            f"/api/anki/search-materials/{material['id']}",
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 204
+        assert (
+            client.get(
+                "/api/anki/search-materials", headers=_auth_header()
+            ).json()
+            == []
+        )
+        assert (
+            client.get(
+                "/api/anki/search-materials?includeHidden=true",
+                headers=_auth_header(),
+            ).json()
+            == []
+        )
+
+    def test_delete_keeps_other_materials(self):
+        _search_synced_gateway()
+        a = _create_search_material(title="A")
+        b = _create_search_material(query="deck:00.古诗词 is:new", title="B")
+
+        client.delete(
+            f"/api/anki/search-materials/{a['id']}", headers=_auth_header()
+        )
+        rest = client.get(
+            "/api/anki/search-materials", headers=_auth_header()
+        ).json()
+        assert [m["id"] for m in rest] == [b["id"]]
+
+    def test_delete_unknown_id_returns_404(self):
+        _search_synced_gateway()
+        resp = client.delete(
+            "/api/anki/search-materials/nosuch", headers=_auth_header()
+        )
+        assert resp.status_code == 404
+
+
+class TestPreviewSearchMaterials:
+    """GET /api/anki/search-materials/preview — live count + samples + pre-fill."""
+
+    def _preview(self, query):
+        return client.get(
+            "/api/anki/search-materials/preview",
+            params={"query": query},
+            headers=_auth_header(),
+        )
+
+    def test_preview_returns_count_samples_and_suggestions(self):
+        _search_synced_gateway()
+        resp = self._preview("deck:00.古诗词")
+        assert resp.status_code == 200
+        body = resp.json()
+
+        # 子牌组包含：101（本组）+ 102（::上册）+ 104（本组）。
+        assert body["matchCount"] == 3
+
+        # 前 3 张样本，noteId 升序；字段名 → 清洗后文本。
+        samples = body["samples"]
+        assert len(samples) == 3
+        assert samples[0] == {
+            "modelName": "中文句子",
+            "fields": {"题目": "静夜思", "句子": "床前明月光。", "拼音注音": ""},
+        }
+        assert samples[1]["fields"]["句子"] == "春眠不觉晓。"
+        assert samples[2] == {
+            "modelName": "中文句子",
+            "fields": {"题目": "悯农", "句子": "锄禾日当午。", "拼音注音": ""},
+        }
+
+        # 启发式预填：只含命中集内的 model，结构与 import-preview 的
+        # models 元素一致（AK-05 复用）。
+        assert body["suggestedFieldConfig"] == [
+            {
+                "modelName": "中文句子",
+                "fieldNames": ["题目", "句子", "拼音注音"],
+                "suggestedTypingField": "句子",
+                "suggestedCaptionField": "题目",
+            }
+        ]
+
+    def test_preview_cleans_html_and_suggests_for_hit_models(self):
+        _search_synced_gateway()
+        resp = self._preview("deck:英语")
+        body = resp.json()
+        assert body["matchCount"] == 1
+        assert body["samples"][0]["fields"]["Back"] == "苹果"  # <b> 被剥掉
+
+        # 单词卡：无 caption 字段名 → None；typing = 最长清洗文本字段。
+        assert body["suggestedFieldConfig"] == [
+            {
+                "modelName": "单词卡",
+                "fieldNames": ["Front", "Back"],
+                "suggestedTypingField": "Front",
+                "suggestedCaptionField": None,
+            }
+        ]
+
+    def test_preview_zero_matches_returns_empty_not_error(self):
+        # 预览是探索动作：0 命中是合法结果（拦截发生在保存时）。
+        _search_synced_gateway()
+        resp = self._preview("deck:00.古诗词 tag:不存在")
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "matchCount": 0,
+            "samples": [],
+            "suggestedFieldConfig": [],
+        }
+
+    def test_preview_before_sync_returns_409(self):
+        _setup_admin_password()
+        resp = self._preview("deck:默认")
+        assert resp.status_code == 409
+        assert "同步" in resp.json()["detail"]
+
+    def test_preview_invalid_query_returns_400(self):
+        _search_synced_gateway()
+        resp = self._preview("is:bogus")
+        assert resp.status_code == 400
+        assert "搜索串无效" in resp.json()["detail"]
+
+    def test_preview_blank_query_returns_400(self):
+        _search_synced_gateway()
+        assert self._preview("   ").status_code == 400
+
+    def test_preview_missing_query_param_is_rejected(self):
+        _search_synced_gateway()
+        resp = client.get(
+            "/api/anki/search-materials/preview", headers=_auth_header()
+        )
+        assert resp.status_code == 422

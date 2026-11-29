@@ -45,6 +45,8 @@ _PROTECTED_PREFIXES = (
     ("POST", "/api/materials/import/resolve"),
     ("POST", "/api/anki"),
     ("GET", "/api/anki"),
+    ("PUT", "/api/anki"),
+    ("DELETE", "/api/anki"),
 )
 
 
