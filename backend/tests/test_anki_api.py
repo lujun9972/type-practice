@@ -1139,7 +1139,7 @@ class TestChildEndpointAuth:
         material = _create_session_material()
         resp = client.post(
             f"/api/anki/search-materials/{material['id']}/award",
-            json={"segmentResults": [{"correctChars": 5, "timeMs": 3000}]},
+            json={"segmentResults": [{"index": 0, "correctChars": 5, "timeMs": 3000}]},
         )
         assert resp.status_code == 200
         assert resp.json()["xpAwarded"] == 5
@@ -1302,13 +1302,19 @@ class TestSearchAward:
         _search_synced_gateway()
         assert _award("nosuch", []).status_code == 404
 
+    def test_award_missing_correctchars_returns_422(self):
+        """A result missing a payout field must fail loudly, not silently award 0 XP."""
+        material = _session_material()
+        resp = _award(material["id"], [{"index": 0, "timeMs": 1000}])  # no correctChars
+        assert resp.status_code == 422
+
     def test_award_sums_correct_chars_and_time(self):
         material = _session_material()
         resp = _award(
             material["id"],
             [
-                {"correctChars": 10, "timeMs": 3000},
-                {"correctChars": 5, "timeMs": 1500},
+                {"index": 0, "correctChars": 10, "timeMs": 3000},
+                {"index": 1, "correctChars": 5, "timeMs": 1500},
             ],
         )
         assert resp.status_code == 200
@@ -1322,12 +1328,12 @@ class TestSearchAward:
         material = _session_material()
         client.post("/api/stats/daily-goal", json={"difficulty": "easy"})  # 80 XP
 
-        _award(material["id"], [{"correctChars": 30, "timeMs": 0}])
+        _award(material["id"], [{"index": 0, "correctChars": 30, "timeMs": 0}])
         stats = client.get("/api/stats").json()
         assert stats["todayEarned"] == 30
         assert stats["todayCompleted"] is False
 
-        _award(material["id"], [{"correctChars": 50, "timeMs": 0}])
+        _award(material["id"], [{"index": 1, "correctChars": 50, "timeMs": 0}])
         stats = client.get("/api/stats").json()
         assert stats["todayEarned"] == 80
         assert stats["todayCompleted"] is True
@@ -1339,7 +1345,7 @@ class TestSearchAward:
             json={"difficulty": "easy", "goal_type": "time"},  # 300s
         )
 
-        _award(material["id"], [{"correctChars": 0, "timeMs": 120000}])
+        _award(material["id"], [{"index": 0, "correctChars": 0, "timeMs": 120000}])
         stats = client.get("/api/stats").json()
         assert stats["todayEarned"] == 120
         assert stats["todayTimeEarned"] == 120
@@ -1347,7 +1353,7 @@ class TestSearchAward:
     def test_award_all_wrong_session_returns_200_with_zero_xp(self):
         # 全错会话：发 0 XP 不报错，time 照计。
         material = _session_material()
-        resp = _award(material["id"], [{"correctChars": 0, "timeMs": 2000}])
+        resp = _award(material["id"], [{"index": 0, "correctChars": 0, "timeMs": 2000}])
         assert resp.status_code == 200
         assert resp.json() == {"xpAwarded": 0, "timeSeconds": 2}
 
@@ -1355,9 +1361,10 @@ class TestSearchAward:
         assert stats["totalXp"] == 0
         assert stats["todayTimeEarned"] == 2
 
-    def test_award_missing_fields_default_to_zero(self):
+    def test_award_missing_accuracy_tolerated(self):
+        """accuracy is display-only — absence is fine (defaults to 0); payout fields are not."""
         material = _session_material()
-        resp = _award(material["id"], [{"correctChars": 7}, {}])
+        resp = _award(material["id"], [{"index": 0, "correctChars": 7, "timeMs": 0}])
         assert resp.status_code == 200
         assert resp.json() == {"xpAwarded": 7, "timeSeconds": 0}
 
@@ -1372,7 +1379,7 @@ class TestSearchAward:
 
     def test_award_never_writes_progress(self):
         material = _session_material()
-        assert _award(material["id"], [{"correctChars": 9, "timeMs": 1000}]).status_code == 200
+        assert _award(material["id"], [{"index": 0, "correctChars": 9, "timeMs": 1000}]).status_code == 200
 
         assert client.get(
             f"/api/progress/{material['id']}", headers=_auth_header()
@@ -1465,8 +1472,8 @@ class TestSearchMaterialFullFlow:
         assert 1 <= len(session["segments"]) <= 2
 
         results = [
-            {"correctChars": len(s["content"]), "timeMs": 2500}
-            for s in session["segments"]
+            {"index": i, "correctChars": len(s["content"]), "timeMs": 2500}
+            for i, s in enumerate(session["segments"])
         ]
         award = _award(material["id"], results)
         assert award.status_code == 200

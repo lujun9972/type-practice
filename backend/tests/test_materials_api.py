@@ -792,7 +792,7 @@ class TestProgress:
             "materialId": mat_id,
             "currentSegmentIndex": 1,
             "completedSegments": [0],
-            "segmentResults": [{"index": 0, "accuracy": 95, "timeMs": 3000}],
+            "segmentResults": [{"index": 0, "accuracy": 95, "timeMs": 3000, "correctChars": 3}],
             "isComplete": False,
         }
         resp = client.put(f"/api/progress/{mat_id}", json=progress)

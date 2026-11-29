@@ -13,10 +13,12 @@ import time
 import uuid
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import ValidationError
 
 from app.anki import converter as anki_converter
 from app.anki.gateway import AnkiGatewayError
 from app.deps import get_anki_gateway, get_stats_store, get_store, load_config
+from app.payout import SegmentResultModel, award
 
 router = APIRouter(prefix="/api/anki", tags=["anki"])
 
@@ -479,15 +481,19 @@ def award_search_session(material_id: str, payload: dict):
         raise HTTPException(
             status_code=400, detail="segmentResults 必须是数组"
         )
+    try:
+        validated = [SegmentResultModel.model_validate(r) for r in results]
+    except ValidationError as e:
+        raise HTTPException(
+            status_code=422,
+            detail="segmentResults 字段缺失或类型错误",
+        ) from e
 
-    total_xp = 0
-    total_ms = 0
-    for result in results:
-        total_xp += result.get("correctChars", 0)
-        total_ms += result.get("timeMs", 0)
-
+    # Dynamic sessions have no progress baseline (ADR 0004): every result
+    # is newly earned — no dedup. Shape + payout rule live in app.payout.
+    total_xp, seconds = award(validated)
     if total_xp > 0:
         get_stats_store().add_xp(total_xp)
-    if total_ms > 0:
-        get_stats_store().add_time(total_ms // 1000)
-    return {"xpAwarded": max(total_xp, 0), "timeSeconds": max(total_ms // 1000, 0)}
+    if seconds > 0:
+        get_stats_store().add_time(seconds)
+    return {"xpAwarded": total_xp, "timeSeconds": seconds}

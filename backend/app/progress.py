@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
+from pydantic import ValidationError
 
 from app.deps import get_store, get_stats_store, load_progress, save_progress_data
+from app.payout import SegmentResultModel, award
 
 router = APIRouter(tags=["progress"])
 
@@ -34,23 +36,26 @@ def save_progress(material_id: str, payload: dict):
 
     # Award XP from newly completed segments: every result whose index was
     # not already stored counts exactly once (PlayPage PUTs per segment, so
-    # re-saves of the same index must not re-award).
-    old = progress.get(material_id, {})
-    old_results = old.get("segmentResults", [])
-    new_results = payload.get("segmentResults", [])
-    old_indices = {r["index"] for r in old_results}
-    total_new_ms = 0
-    for result in new_results:
-        idx = result["index"]
-        if idx in old_indices:
-            continue  # already counted in a previous save
-        xp = result.get("correctChars", 0)
-        if xp > 0:
-            get_stats_store().add_xp(xp)
-        total_new_ms += result.get("timeMs", 0)
+    # re-saves of the same index must not re-award). Shape + payout rule
+    # live in app.payout — shared with the anki award endpoint.
+    try:
+        new_results = [
+            SegmentResultModel.model_validate(r)
+            for r in payload.get("segmentResults", [])
+        ]
+    except ValidationError as e:
+        raise HTTPException(
+            status_code=422,
+            detail="segmentResults 字段缺失或类型错误",
+        ) from e
 
-    if total_new_ms > 0:
-        get_stats_store().add_time(total_new_ms // 1000)
+    old = progress.get(material_id, {})
+    old_indices = {r["index"] for r in old.get("segmentResults", [])}
+    xp, seconds = award(new_results, already_counted=old_indices)
+    if xp > 0:
+        get_stats_store().add_xp(xp)
+    if seconds > 0:
+        get_stats_store().add_time(seconds)
 
     progress[material_id] = payload
     save_progress_data(progress)

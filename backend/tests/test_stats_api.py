@@ -142,6 +142,23 @@ class TestXpIntegration:
             },
         ).json()
 
+    def test_missing_correctchars_returns_422(self):
+        """A result missing a payout field must fail loudly, not silently award 0 XP."""
+        material = self._create_material()
+        response = client.put(
+            f"/api/progress/{material['id']}",
+            json={
+                "materialId": material["id"],
+                "completedSegments": [0],
+                "segmentResults": [
+                    {"index": 0, "accuracy": 100, "timeMs": 5000}  # no correctChars
+                ],
+                "currentSegmentIndex": 1,
+                "isComplete": False,
+            },
+        )
+        assert response.status_code == 422
+
     def test_saving_progress_with_correct_chars_adds_xp(self):
         material = self._create_material()
         # Simulate saving progress with segment results
