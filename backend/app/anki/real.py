@@ -12,18 +12,20 @@ still boots (and tests still run with fakes) on machines without it.
 
 Collection sync only — ``sync_media`` is always False.
 
-Requires a writable scratch dir for the local collection cache; each
-sync downloads fresh state, so the file is disposable.
+The local collection cache is **persistent**: it lives under
+``backend/data/anki/collection.anki2`` and survives restarts, so reads
+(``search_notes`` / stale-while-revalidate) work between syncs.
 """
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
 
 from app.anki.gateway import AnkiGateway, AnkiGatewayError
 
-# Local cache of the synced collection (recreated content each sync).
-_COLLECTION_DIR = Path(tempfile.gettempdir()) / "type-practice-anki-sync"
+# Persistent local copy of the synced collection (same data-dir injection
+# pattern as the video dir in app.deps). Created on first sync.
+_DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+_COLLECTION_DIR = _DATA_DIR / "anki"
 _COLLECTION_PATH = _COLLECTION_DIR / "collection.anki2"
 
 
@@ -131,19 +133,17 @@ class RealAnkiGateway(AnkiGateway):
             f"select id from notes where id in "
             f"(select nid from cards where did in ({id_list})) order by id"
         )
-        notes = []
-        for nid in nids:
-            note = col.get_note(nid)
-            model = col.models.get(note.mid)
-            notes.append(
-                {
-                    "noteId": nid,
-                    "modelName": model["name"] if model else "",
-                    "fields": dict(note.items()),
-                    "tags": list(note.tags),
-                }
-            )
-        return notes
+        return self._read_notes(col, nids)
+
+    def search_notes(self, query: str) -> list[dict]:
+        col = self._require_collection()
+        try:
+            nids = col.find_notes(query)
+        except Exception as e:
+            raise AnkiGatewayError(f"搜索串无效：{e}") from e
+        # Contract parity with get_notes: stable noteId ascending order
+        # (find_notes' own ordering is card-based, not note-based).
+        return self._read_notes(col, sorted(nids))
 
     def get_model_fields(self, deck_name: str) -> list[dict]:
         col = self._require_collection()
@@ -175,3 +175,20 @@ class RealAnkiGateway(AnkiGateway):
         if self._col is None:
             raise AnkiGatewayError("尚未同步，没有可用的 collection")
         return self._col
+
+    @staticmethod
+    def _read_notes(col, nids) -> list[dict]:
+        """Shared note-dict reader for get_notes / search_notes."""
+        notes = []
+        for nid in nids:
+            note = col.get_note(nid)
+            model = col.models.get(note.mid)
+            notes.append(
+                {
+                    "noteId": nid,
+                    "modelName": model["name"] if model else "",
+                    "fields": dict(note.items()),
+                    "tags": list(note.tags),
+                }
+            )
+        return notes

@@ -57,3 +57,19 @@ class AnkiGateway(ABC):
         "tags": list[str]}`` — sorted by ``noteId`` ascending (Anki
         creation order).
         """
+
+    @abstractmethod
+    def search_notes(self, query: str) -> list[dict]:
+        """Return notes matching a full AnkiWeb search string.
+
+        ``query`` uses Anki's complete search syntax (``deck:X``,
+        ``is:new``, ``tag:y``, field queries, ... — whatever
+        ``find_notes`` accepts), not just the deck-scoped reads of
+        ``get_notes``. Each note dict matches the ``get_notes`` element
+        contract: ``{"noteId": int, "modelName": str, "fields": dict,
+        "tags": list[str]}`` — sorted by ``noteId`` ascending.
+
+        Raises ``AnkiGatewayError`` when there is no synced collection,
+        or when ``query`` is not valid search syntax (message includes
+        the underlying error).
+        """

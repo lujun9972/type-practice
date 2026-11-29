@@ -3,7 +3,10 @@
 All tests run against an in-memory FakeAnkiGateway — the real gateway
 (anki library / AnkiWeb) is never touched.
 """
+import sys
 import time
+import types
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -63,12 +66,20 @@ FAKE_NOTES = [
 
 
 class FakeAnkiGateway(AnkiGateway):
-    """In-memory gateway; sync behaviour is scriptable per test."""
+    """In-memory gateway; sync behaviour is scriptable per test.
 
-    def __init__(self, decks=None, model_fields=None, notes=None, delay=0.0, error=None):
+    ``note_decks`` maps noteId -> owning deck name (for ``deck:`` search
+    matching); ``new_note_ids`` is the set of noteIds counted as new (for
+    ``is:new``).
+    """
+
+    def __init__(self, decks=None, model_fields=None, notes=None, delay=0.0, error=None,
+                 note_decks=None, new_note_ids=None):
         self.decks = decks if decks is not None else FAKE_DECKS
         self.model_fields = model_fields if model_fields is not None else FAKE_MODEL_FIELDS
         self.notes = notes if notes is not None else FAKE_NOTES
+        self.note_decks = note_decks if note_decks is not None else {}
+        self.new_note_ids = new_note_ids if new_note_ids is not None else set()
         self.delay = delay
         self.error = error
         self.synced = False
@@ -97,6 +108,35 @@ class FakeAnkiGateway(AnkiGateway):
     def get_notes(self, deck_name: str) -> list[dict]:
         self._require_synced()
         return self.notes
+
+    def search_notes(self, query: str) -> list[dict]:
+        """Simplified Anki search: ``deck:X`` (subtree), ``tag:y``,
+        ``is:new`` — tokens AND-combine, results sorted by noteId.
+
+        Any other token raises AnkiGatewayError: the fake only models the
+        syntax subset the tests use (the real gateway accepts the full
+        AnkiWeb grammar and rejects invalid queries the same way).
+        """
+        self._require_synced()
+        notes = list(self.notes)
+        for token in query.split():
+            matcher = self._token_matcher(token)
+            notes = [n for n in notes if matcher(n)]
+        return sorted(notes, key=lambda n: n["noteId"])
+
+    def _token_matcher(self, token: str):
+        if token.startswith("deck:"):
+            wanted = token[len("deck:"):]
+            return lambda n: self._deck_of(n) == wanted or self._deck_of(n).startswith(wanted + "::")
+        if token.startswith("tag:"):
+            wanted = token[len("tag:"):]
+            return lambda n: wanted in n.get("tags", [])
+        if token == "is:new":
+            return lambda n: n["noteId"] in self.new_note_ids
+        raise AnkiGatewayError(f"fake gateway 不支持的搜索语法：{token}")
+
+    def _deck_of(self, note: dict) -> str:
+        return self.note_decks.get(note["noteId"], "")
 
 
 @pytest.fixture(autouse=True)
@@ -969,3 +1009,222 @@ class TestRealGatewayVersionGuard:
         with pytest.raises(AnkiGatewayError) as exc_info:
             gateway.login_and_sync("user@example.com", "not-a-real-password")
         assert "版本必须" not in str(exc_info.value)
+
+
+# ── Task 01: search_notes gateway contract ─────────────
+
+
+class TestFakeSearchNotes:
+    """FakeAnkiGateway.search_notes — simplified Anki search syntax.
+
+    The fake models the subset the tests need (``deck:X`` subtree,
+    ``tag:y``, ``is:new``, AND-combined); anything else is an error, the
+    same contract shape as the real gateway's invalid-query path.
+    """
+
+    def _gateway(self, **kwargs) -> FakeAnkiGateway:
+        defaults = dict(
+            note_decks={101: "默认", 102: "默认::子牌组", 103: "英语"},
+            new_note_ids={102},
+        )
+        defaults.update(kwargs)
+        gateway = FakeAnkiGateway(**defaults)
+        gateway.login_and_sync("u", "p")
+        return gateway
+
+    def test_deck_matches_subtree_and_sorts_by_note_id(self):
+        gateway = self._gateway()
+        assert gateway.search_notes("deck:默认") == [FAKE_NOTES[0], FAKE_NOTES[1]]
+        # Exact deck without subtree.
+        assert gateway.search_notes("deck:默认::子牌组") == [FAKE_NOTES[1]]
+
+    def test_tag_and_is_new_and_combined(self):
+        gateway = self._gateway()
+        FAKE_NOTES[1]["tags"] = ["诗"]
+        try:
+            assert gateway.search_notes("tag:诗") == [FAKE_NOTES[1]]
+            assert gateway.search_notes("is:new") == [FAKE_NOTES[1]]
+            # AND: tag hits 101+102 after tagging, is:new narrows to 102.
+            assert gateway.search_notes("tag:诗 is:new") == [FAKE_NOTES[1]]
+            assert gateway.search_notes("tag:诗 is:new deck:英语") == []
+        finally:
+            FAKE_NOTES[1]["tags"] = []
+
+    def test_fixture_is_mutable(self):
+        gateway = self._gateway(note_decks={999: "默认"})
+        new_note = {"noteId": 999, "modelName": "M", "fields": {"句子": "新卡"}, "tags": []}
+        gateway.notes.append(new_note)
+        assert gateway.search_notes("deck:默认") == [new_note]
+
+    def test_unsupported_token_raises_gateway_error(self):
+        gateway = self._gateway()
+        with pytest.raises(AnkiGatewayError):
+            gateway.search_notes("is:bogus")
+
+    def test_before_sync_raises_gateway_error(self):
+        gateway = FakeAnkiGateway()
+        with pytest.raises(AnkiGatewayError):
+            gateway.search_notes("deck:默认")
+
+
+class _FakeNote:
+    """Minimal anki.note.Note stand-in for read-path tests."""
+
+    def __init__(self, nid, mid, fields, tags=()):
+        self.id = nid
+        self.mid = mid
+        self._fields = dict(fields)
+        self.tags = list(tags)
+
+    def items(self):
+        return self._fields.items()
+
+
+class _FakeModels:
+    def __init__(self):
+        self._models = {"1": {"name": "中文句子", "flds": [{"name": "句子"}]}}
+
+    def get(self, mid):
+        return self._models.get(str(mid))
+
+
+class _FakeSearchCollection:
+    """Collection stand-in covering sync + the search_notes read path."""
+
+    def __init__(self, notes=(), find_results=(), find_error=None):
+        self._notes = {n.id: n for n in notes}
+        self._find_results = list(find_results)
+        self._find_error = find_error
+        self.models = _FakeModels()
+        self.find_queries: list[str] = []
+
+    # ── sync protocol (login_and_sync) ──
+    def sync_login(self, username, password, endpoint=None):
+        return object()
+
+    def sync_collection(self, auth, sync_media=False):
+        out = type("SyncOutput", (), {})
+        out.FULL_SYNC = "full-sync"
+        out.FULL_DOWNLOAD = "full-download"
+        out.FULL_UPLOAD = "full-upload"
+        out.required = "incremental-ok"
+        out.new_endpoint = None
+        return out
+
+    # ── reads ──
+    def find_notes(self, query, order=False, reverse=False):
+        self.find_queries.append(query)
+        if self._find_error is not None:
+            raise self._find_error
+        return self._find_results
+
+    def get_note(self, nid):
+        return self._notes[nid]
+
+
+def _install_fake_anki_collection(monkeypatch, collection_factory) -> None:
+    """Point ``anki.collection.Collection`` at a factory (no anki, no network)."""
+    fake_module = types.ModuleType("anki.collection")
+    fake_module.Collection = collection_factory
+    monkeypatch.setitem(sys.modules, "anki.collection", fake_module)
+    monkeypatch.setattr(
+        "importlib.metadata.version",
+        lambda name: "26.09.4" if name == "anki" else None,
+    )
+
+
+def _synced_real_gateway(tmp_path, monkeypatch, col):
+    from app.anki import real
+
+    _install_fake_anki_collection(monkeypatch, lambda path: col)
+    gateway = real.RealAnkiGateway(collection_path=tmp_path / "collection.anki2")
+    gateway.login_and_sync("user@example.com", "password")
+    return gateway
+
+
+class TestRealGatewayPersistentCollection:
+    """Task 01: collection cache lives under backend/data/anki/ (persistent)."""
+
+    def test_default_collection_path_is_persistent_data_dir(self):
+        from app.anki import real
+
+        gateway = real.RealAnkiGateway()
+        expected = (
+            Path(real.__file__).resolve().parents[2] / "data" / "anki" / "collection.anki2"
+        )
+        assert gateway._collection_path == expected
+
+    def test_sync_creates_missing_collection_dir(self, tmp_path, monkeypatch):
+        from app.anki import real
+
+        created_paths: list[Path] = []
+
+        class _FakeSyncOutput:
+            FULL_SYNC = "full-sync"
+            FULL_DOWNLOAD = "full-download"
+            FULL_UPLOAD = "full-upload"
+            required = "incremental-ok"
+            new_endpoint = None
+
+        class _FakeSyncCollection:
+            def __init__(self, path):
+                created_paths.append(Path(path))
+
+            def sync_login(self, username, password, endpoint=None):
+                return object()
+
+            def sync_collection(self, auth, sync_media=False):
+                return _FakeSyncOutput()
+
+        _install_fake_anki_collection(monkeypatch, _FakeSyncCollection)
+        collection_path = tmp_path / "deep" / "anki" / "collection.anki2"
+        gateway = real.RealAnkiGateway(collection_path=collection_path)
+
+        assert not collection_path.parent.exists()
+        gateway.login_and_sync("user@example.com", "password")
+        assert collection_path.parent.is_dir()
+        assert created_paths == [collection_path]
+
+
+class TestRealGatewaySearchNotes:
+    """RealAnkiGateway.search_notes — find_notes + existing note reading."""
+
+    def test_query_passthrough_contract_and_note_id_order(self, tmp_path, monkeypatch):
+        col = _FakeSearchCollection(
+            notes=[
+                _FakeNote(202, 1, {"句子": "二"}, tags=("诗",)),
+                _FakeNote(201, 1, {"句子": "一"}),
+                _FakeNote(203, 1, {"句子": "三"}),
+            ],
+            # find_notes answers out of order — search_notes must sort.
+            find_results=[203, 201, 202],
+        )
+        gateway = _synced_real_gateway(tmp_path, monkeypatch, col)
+
+        notes = gateway.search_notes("deck:00.古诗词 is:new")
+
+        assert col.find_queries == ["deck:00.古诗词 is:new"]
+        assert [n["noteId"] for n in notes] == [201, 202, 203]
+        assert notes[0] == {
+            "noteId": 201,
+            "modelName": "中文句子",
+            "fields": {"句子": "一"},
+            "tags": [],
+        }
+        assert notes[1]["tags"] == ["诗"]
+
+    def test_invalid_query_raises_with_original_message(self, tmp_path, monkeypatch):
+        col = _FakeSearchCollection(
+            find_error=Exception("Invalid search: 'is:bogus' not recognized")
+        )
+        gateway = _synced_real_gateway(tmp_path, monkeypatch, col)
+
+        with pytest.raises(AnkiGatewayError, match="is:bogus"):
+            gateway.search_notes("is:bogus")
+
+    def test_before_sync_raises_gateway_error(self, tmp_path):
+        from app.anki import real
+
+        gateway = real.RealAnkiGateway(collection_path=tmp_path / "collection.anki2")
+        with pytest.raises(AnkiGatewayError):
+            gateway.search_notes("deck:X")
