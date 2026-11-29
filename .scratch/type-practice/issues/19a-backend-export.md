@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Labels: backend, tdd
 
 # 19a: Backend — Material Export Endpoint

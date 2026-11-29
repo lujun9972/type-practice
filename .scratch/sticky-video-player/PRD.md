@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 
 # Sticky Video Player — 视频始终可见 PRD
 

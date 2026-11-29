@@ -1,6 +1,6 @@
 # Issue 02: TypingSession — rewrite video coordination for Continuous Playback
 
-**Status**: ready-for-agent
+**Status**: done
 
 ## Depends on
 - Issue 01 (VideoPlayer playUntil)

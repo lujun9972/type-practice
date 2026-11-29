@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] Segment 支持可选 Caption 字段；含 Caption 的 Segment 打字时在待打文本上方显示该行
 - [ ] 无 Caption 的 Segment 渲染与现状完全一致（回归）

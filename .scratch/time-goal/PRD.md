@@ -1,6 +1,6 @@
 # Time Goal — 按练习时间完成今日目标 PRD
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 

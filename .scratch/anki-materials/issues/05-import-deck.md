@@ -4,7 +4,7 @@
 
 **Blocked by:** 02（Caption 与拼音 Hint 支持）、03（AnkiGateway + 手动同步 + 牌组列表）、04（卡片内容转换器）
 
-**Status:** ready-for-agent
+**Status:** done (superseded by ADR 0004 search-string mode — snapshot import path removed in AS-06)
 
 - [ ] 管理页可为选中牌组配置每种卡片类型的打字字段与可选 Caption 字段，启发式默认值预填
 - [ ] 导入生成一个 Material：标题为完整牌组路径，子牌组卡片展平，按加卡顺序排列

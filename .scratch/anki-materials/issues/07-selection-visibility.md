@@ -4,7 +4,7 @@
 
 **Blocked by:** 05（导入牌组为 Anki Material）
 
-**Status:** ready-for-agent
+**Status:** done (superseded by ADR 0004 search-string mode — snapshot import path removed in AS-06)
 
 - [ ] 取消勾选后 Material 从孩子端素材库消失
 - [ ] 隐藏期间 Progress 保留；重新勾选后 Material 恢复可见、进度完好

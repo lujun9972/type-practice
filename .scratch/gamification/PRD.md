@@ -1,6 +1,6 @@
 # Gamification — 游戏化激励系统 PRD
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 

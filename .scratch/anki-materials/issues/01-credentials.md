@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] 管理设置页可输入并保存 AnkiWeb 用户名与密码
 - [ ] 读取配置时密码以脱敏哨兵值返回，明文不出现在任何 API 响应中

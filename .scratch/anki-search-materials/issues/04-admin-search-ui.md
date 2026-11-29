@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done — commit ee6d81b
 
 - [ ] 输入框 + 保存前预览（命中数 + 3 张样本卡的字段展示）+ 常用模板按钮（「某牌组新卡」「某牌组到期」「某牌组全部」→ 填好 `deck:X is:new` 框架改参数）
 - [ ] 保存流程：预览确认 → 字段配置表单（启发式预填，复用现有交互）→ drawCount 输入（默认 20）→ 保存

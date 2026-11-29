@@ -4,7 +4,7 @@
 
 **Blocked by:** 05（导入牌组为 Anki Material）
 
-**Status:** ready-for-agent
+**Status:** done (superseded by ADR 0004 search-string mode — snapshot import path removed in AS-06)
 
 - [ ] 新增卡：再同步后追加为新 Segment，已有进度不受影响
 - [ ] 变更卡：仅该卡的 Segment 被替换、仅该部分进度重置；其他卡进度保留

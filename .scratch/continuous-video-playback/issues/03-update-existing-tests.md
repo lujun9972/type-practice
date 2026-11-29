@@ -1,6 +1,6 @@
 # Issue 03: Update existing tests for new VideoPlayer props
 
-**Status**: ready-for-agent
+**Status**: done
 
 ## Depends on
 - Issue 02 (TypingSession changes)

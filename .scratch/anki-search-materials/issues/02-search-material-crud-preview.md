@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done — commit c9cf90c
 
 - [ ] POST /api/anki/search-materials `{query, title?, drawCount?, fieldConfig}` → 求值校验（命中 0 拒绝 400）、落库；PUT（改 title/drawCount/fieldConfig/visible）、DELETE、GET 列表（孩子端默认过滤 hidden，AdminPage includeHidden 同现有模式）
 - [ ] GET /api/anki/search-materials/preview?query= → `{matchCount, samples: [前3张 {modelName, fields名与清洗后文本}]}`（凭据未配置/未同步 → 409 明确提示）

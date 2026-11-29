@@ -4,7 +4,7 @@
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** done — commit 6b0bbde
 
 - [ ] real.py collection 默认路径改为 `backend/data/anki/collection.anki2`（数据目录注入模式，同 video dir；目录不存在自动创建）
 - [ ] gateway 契约新增 `search_notes(query: str) -> list[note dict]`（契约同 get_notes 元素：noteId/modelName/fields/tags）；未同步过时 raise AnkiGatewayError

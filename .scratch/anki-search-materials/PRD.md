@@ -1,6 +1,6 @@
 # Anki 搜索素材 — 保存搜索串、实时求值 PRD
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 

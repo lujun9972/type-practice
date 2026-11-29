@@ -52,7 +52,7 @@ cmd_start() {
     if is_running; then
         # Wait for readiness — vite cold start can take well over 10s.
         echo -n "Waiting for readiness"
-        for i in $(seq 1 30); do
+        for i in $(seq 1 90); do
             if curl -sf -m 2 http://localhost:8000/api/health >/dev/null 2>&1 \
                && curl -sf -m 2 -o /dev/null http://localhost:5173/; then
                 echo " ready."
@@ -65,7 +65,7 @@ cmd_start() {
             sleep 1
         done
         echo " timeout."
-        echo "Services not ready after 30s. Last log lines:"
+        echo "Services not ready after 90s. Last log lines:"
         tail -20 "$LOG_FILE"
         exit 1
     else

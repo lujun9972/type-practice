@@ -4,7 +4,7 @@
 
 **Blocked by:** 04, 05
 
-**Status:** ready-for-agent
+**Status:** done — commit ca29b9b
 
 - [ ] 删除：import-preview / import / resync / decks/select 端点及其测试；resync diff 引擎（_group_by_note/_resync_material）；deckId 身份与 fieldConfig 的快照语义残留；前端 AnkiPanel 牌组树/导入表单/勾选 UI 残留代码
 - [ ] 删除或内部化：gateway.list_decks（牌组树废弃后若无消费者则移除）；get_notes 若仅 search_notes 可替代则合并

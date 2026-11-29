@@ -4,7 +4,7 @@
 
 **Blocked by:** 03（AnkiGateway + 手动同步 + 牌组列表）
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] ruby 注音提取为逐字映射，剥离标签后正文干净（如 `<ruby>山<rt>shān</rt></ruby>` → 正文"山" + 映射 山→shān）
 - [ ] cloze 标记去除、保留完整句文本（如 `{{c1::己所不欲}}，勿施于人` → 打全文）

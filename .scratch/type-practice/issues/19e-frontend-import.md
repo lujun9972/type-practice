@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Labels: frontend, tdd
 
 # 19e: Frontend — Import UI + Conflict Resolution Dialog

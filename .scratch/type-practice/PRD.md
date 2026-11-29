@@ -1,6 +1,6 @@
 # Type Practice — 打字练习游戏 PRD
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 

@@ -4,7 +4,7 @@
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** done — commit a85b10f
 
 - [ ] MaterialBrowser/PlayPage：动态素材渲染徽标；点击跳过 continue/restart 逻辑直接开打（session 端点拿 segments）
 - [ ] 打完（全部 segment complete）→ 调 award 端点 → xpPopup 显示 +N XP；无「保存进度」调用

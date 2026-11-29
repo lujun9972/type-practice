@@ -1,6 +1,6 @@
 # Continuous Video Playback
 
-**Status**: ready-for-agent
+**Status**: done
 
 ## Problem Statement
 

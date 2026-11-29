@@ -1,6 +1,6 @@
 # Anki Material — 把 Anki 牌组接入打字练习 PRD
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 

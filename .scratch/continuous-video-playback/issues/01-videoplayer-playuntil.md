@@ -1,6 +1,6 @@
 # Issue 01: VideoPlayer — replace seek-based playSegment with playUntil
 
-**Status**: ready-for-agent
+**Status**: done
 
 ## Task
 

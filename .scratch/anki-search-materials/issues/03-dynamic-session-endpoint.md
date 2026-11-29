@@ -4,7 +4,7 @@
 
 **Blocked by:** 01, 02
 
-**Status:** ready-for-agent
+**Status:** done — commit 344f45f
 
 - [ ] GET /api/anki/search-materials/{id}/session → `{materialId, title, segments}`；segments 为临时求值结果（随机抽 N、命中不足 N 取全部、命中 0 → 200 + 空状态标记）；随机性可控（测试 seed 注入或统计断言：数量 = min(N, 命中) 且全部 ∈ 命中集）
 - [ ] POST /api/anki/search-materials/{id}/award `{segmentResults: [{correctChars, timeMs}]}` → stats.add_xp + add_time；**不产生 progress 记录**（GET /api/progress/{id} 404）

@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 
 # Video Material — 视频打字练习 PRD
 
