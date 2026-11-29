@@ -83,7 +83,26 @@ function checkComplete(): void {
   if (done) emit("complete");
 }
 
-defineExpose({ hint, skip, engine, pinyinEngine });
+// Result interface — the only way the parent reads typing state.
+// Mode dispatch and engine internals stay inside; callers never see engines.
+const activeChars = () => (props.mode === "pinyin" ? pinyinEngine.chars : engine.chars);
+
+/** Final metrics for this segment (segment-complete payload, minus index/timeMs which only the parent knows). */
+function getResult(): { correctChars: number; accuracy: number } {
+  const chars = activeChars();
+  const correct = chars.filter((c: { status: string }) => c.status === "correct").length;
+  const accuracy = chars.length > 0 ? Math.round((correct / chars.length) * 100) : 0;
+  return { correctChars: correct, accuracy };
+}
+
+/** Live per-segment counts for session-wide aggregation (accuracy/speed display). */
+function getProgress(): { correct: number; total: number } {
+  const chars = activeChars();
+  const correct = chars.filter((c: { status: string }) => c.status === "correct").length;
+  return { correct, total: chars.length };
+}
+
+defineExpose({ hint, skip, getResult, getProgress });
 
 function focusInput() {
   inputRef.value?.focus();

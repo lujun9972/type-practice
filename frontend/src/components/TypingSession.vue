@@ -52,15 +52,6 @@
 
 <script lang="ts">
 import type { Segment, SegmentResult } from "@/api/types";
-
-/**
- * AK-02: Segment 带可选 Caption 与 Segment 级自带拼音映射。
- * 普通 Segment[] 因两个可选字段天然兼容，PlayPage 无需改动。
- */
-export type CaptionedSegment = Segment & {
-  caption?: string;
-  pinyinMap?: Record<string, string>;
-};
 </script>
 
 <script setup lang="ts">
@@ -70,7 +61,7 @@ import VideoPlayer from "./VideoPlayer.vue";
 import { pinyin as getPinyin } from "pinyin-pro";
 
 const props = withDefaults(
-  defineProps<{ segments: CaptionedSegment[]; skipLimit?: number; startIndex?: number; mode?: "typing" | "pinyin"; videoUrl?: string }>(),
+  defineProps<{ segments: Segment[]; skipLimit?: number; startIndex?: number; mode?: "typing" | "pinyin"; videoUrl?: string }>(),
   { skipLimit: 3, startIndex: 0, mode: "typing", videoUrl: "" },
 );
 const emit = defineEmits<{
@@ -104,7 +95,7 @@ const pendingTargetMs = ref<number | null>(null);
  */
 const visibleNodes = computed(() => {
   let textCount = 0;
-  const result: CaptionedSegment[] = [];
+  const result: Segment[] = [];
   for (const seg of props.segments) {
     if (seg.type === "text") {
       if (textCount > unlockedTextIndex.value) break;
@@ -122,7 +113,7 @@ const visibleNodes = computed(() => {
 
 const segmentRefs = ref<InstanceType<typeof TypingSegment>[]>([]);
 
-function textIndexOf(node: CaptionedSegment): number {
+function textIndexOf(node: Segment): number {
   let count = 0;
   for (const seg of props.segments) {
     if (seg === node) return count;
@@ -140,10 +131,8 @@ function onSegmentComplete(textIndex: number) {
 
   const seg = segmentRefs.value[textIndex];
   if (seg) {
-    const chars = props.mode === "pinyin" ? seg.pinyinEngine.chars : seg.engine.chars;
-    const correct = chars.filter((c: { status: string }) => c.status === "correct").length;
-    const accuracy = chars.length > 0 ? Math.round((correct / chars.length) * 100) : 0;
-    emit("segment-complete", { index: textIndex, accuracy, timeMs: Date.now() - startTime.value, correctChars: correct });
+    const { correctChars, accuracy } = seg.getResult();
+    emit("segment-complete", { index: textIndex, accuracy, timeMs: Date.now() - startTime.value, correctChars });
   }
 
   triggerVideoPlayback(textIndex);
@@ -212,21 +201,20 @@ const elapsedTime = computed(() => {
 });
 
 const accuracy = computed(() => {
-  const all = segmentRefs.value.flatMap((seg) => {
-    if (!seg) return [];
-    return props.mode === "pinyin" ? seg.pinyinEngine.chars : seg.engine.chars;
-  });
-  const correct = all.filter((c) => c.status === "correct").length;
-  const total = all.length;
+  let correct = 0;
+  let total = 0;
+  for (const seg of segmentRefs.value) {
+    const p = seg?.getProgress();
+    if (p) {
+      correct += p.correct;
+      total += p.total;
+    }
+  }
   return total > 0 ? Math.round((correct / total) * 100) : 0;
 });
 
 const speed = computed(() => {
-  const all = segmentRefs.value.flatMap((seg) => {
-    if (!seg) return [];
-    return props.mode === "pinyin" ? seg.pinyinEngine.chars : seg.engine.chars;
-  });
-  const total = all.length;
+  const total = segmentRefs.value.reduce((sum, seg) => sum + (seg?.getProgress().total ?? 0), 0);
   const minutes = (Date.now() - startTime.value) / 60000;
   return minutes > 0 ? Math.round(total / minutes) : 0;
 });

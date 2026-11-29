@@ -205,3 +205,30 @@ describe("TypingSegment — pinyin mode with pinyinMap", () => {
     expect(wrapper.emitted("complete")).toBeTruthy();
   });
 });
+
+describe("TypingSegment — exposed result interface", () => {
+  it("getResult reports correctChars and accuracy (final metrics)", async () => {
+    const wrapper = mount(TypingSegment, { props: { text: "abc" } });
+    await typeDirect(wrapper, "ab"); // 2 correct, 1 pending
+    expect(wrapper.vm.getResult()).toEqual({ correctChars: 2, accuracy: 67 });
+  });
+
+  it("getResult reports zero accuracy before any input", () => {
+    const wrapper = mount(TypingSegment, { props: { text: "abc" } });
+    expect(wrapper.vm.getResult()).toEqual({ correctChars: 0, accuracy: 0 });
+  });
+
+  it("getProgress reports correct/total for live aggregation", async () => {
+    const wrapper = mount(TypingSegment, { props: { text: "abc" } });
+    await typeDirect(wrapper, "ab");
+    expect(wrapper.vm.getProgress()).toEqual({ correct: 2, total: 3 });
+  });
+
+  it("pinyin mode dispatches inside — parent needs no mode branch", async () => {
+    const wrapper = mount(TypingSegment, {
+      props: { text: "你", mode: "pinyin" },
+    });
+    await typeDirect(wrapper, "ni");
+    expect(wrapper.vm.getResult()).toEqual({ correctChars: 1, accuracy: 100 });
+  });
+});
