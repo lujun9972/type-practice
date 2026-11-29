@@ -39,6 +39,21 @@ class RealAnkiGateway(AnkiGateway):
                 "anki 库未安装（需要 anki==2.1.58）"
             ) from e
 
+        # ADR 0003 lockstep guard: a drifted anki install (e.g. 26.x) changes
+        # sync API signatures and fails in confusing ways mid-sync — fail fast
+        # with an actionable message instead.
+        try:
+            from importlib.metadata import version as _pkg_version
+
+            installed = _pkg_version("anki")
+        except Exception:
+            installed = None
+        if installed != "2.1.58":
+            raise AnkiGatewayError(
+                f"anki 库版本必须为 2.1.58（ADR 0003 lockstep），当前为 {installed or '未知'}，"
+                "请按 backend/pyproject.toml 安装后重试"
+            )
+
         try:
             self._collection_path.parent.mkdir(parents=True, exist_ok=True)
             col = Collection(str(self._collection_path))

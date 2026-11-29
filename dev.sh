@@ -33,9 +33,15 @@ cmd_start() {
 
     ensure_run_dir
     echo "Starting development environment..."
+    # Prefer the project venv (pinned deps, incl. anki==2.1.58 per ADR 0003);
+    # fall back to PATH uvicorn when the venv hasn't been created yet.
+    BACKEND_UVICORN="uvicorn"
+    if [ -x "$ROOT_DIR/backend/.venv/bin/uvicorn" ]; then
+        BACKEND_UVICORN="$ROOT_DIR/backend/.venv/bin/uvicorn"
+    fi
     npx concurrently -n frontend,backend -c blue,green \
         "cd frontend && npm run dev" \
-        "cd backend && uvicorn app.main:app --reload --port 8000" \
+        "cd backend && $BACKEND_UVICORN app.main:app --reload --port 8000" \
         > "$LOG_FILE" 2>&1 &
     MAIN_PID=$!
 

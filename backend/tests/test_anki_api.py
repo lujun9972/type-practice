@@ -945,3 +945,25 @@ class TestDeckSelect:
                 "/api/anki/decks/select", json=payload, headers=_auth_header()
             )
             assert resp.status_code == 400, payload
+
+
+class TestRealGatewayVersionGuard:
+    """ADR 0003 lockstep guard: drifted anki installs fail with a clear message."""
+
+    def test_drifted_anki_version_fails_with_actionable_error(self, tmp_path, monkeypatch):
+        from app.anki.real import RealAnkiGateway
+
+        gateway = RealAnkiGateway(collection_path=tmp_path / "collection.anki2")
+        monkeypatch.setattr("importlib.metadata.version", lambda name: "26.09.4" if name == "anki" else None)
+        with pytest.raises(AnkiGatewayError, match=r"2\.1\.58.*26\.09\.4"):
+            gateway.login_and_sync("user@example.com", "not-a-real-password")
+
+    def test_matching_version_passes_guard(self, tmp_path, monkeypatch):
+        """Version guard must not fire when anki==2.1.58 (failure later is a different path)."""
+        from app.anki.real import RealAnkiGateway
+
+        gateway = RealAnkiGateway(collection_path=tmp_path / "collection.anki2")
+        monkeypatch.setattr("importlib.metadata.version", lambda name: "2.1.58" if name == "anki" else None)
+        with pytest.raises(AnkiGatewayError) as exc_info:
+            gateway.login_and_sync("user@example.com", "not-a-real-password")
+        assert "版本必须" not in str(exc_info.value)
