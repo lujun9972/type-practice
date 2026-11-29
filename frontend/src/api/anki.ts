@@ -129,3 +129,111 @@ export async function selectAnkiDeck(
   }
   return res.json();
 }
+
+// ── Search materials (ADR 0004) ──
+
+/** One sample card of a preview: model name + cleaned field texts. */
+export interface AnkiSearchSample {
+  modelName: string;
+  fields: Record<string, string>;
+}
+
+/** Per-model heuristic pre-fill, same shape as AK-05's import preview. */
+export interface AnkiSearchSuggestion {
+  modelName: string;
+  fieldNames: string[];
+  suggestedTypingField: string | null;
+  suggestedCaptionField: string | null;
+}
+
+export interface AnkiSearchPreview {
+  /** NOTE count (find_notes), not card count — UI wording must match. */
+  matchCount: number;
+  /** Exactly 3 samples (may be fewer/empty at 0 matches). */
+  samples: AnkiSearchSample[];
+  suggestedFieldConfig: AnkiSearchSuggestion[];
+}
+
+/** A saved search material as returned by the backend. */
+export interface AnkiSearchMaterial {
+  id: string;
+  title: string;
+  query: string;
+  visible?: boolean;
+  drawCount?: number;
+  fieldConfig?: Record<string, AnkiFieldConfigItem>;
+  source: "anki-search";
+  tags: string[];
+}
+
+/** POST body; PUT sends the same minus ``query`` plus ``visible``. */
+export interface AnkiSearchMaterialPayload {
+  query?: string;
+  title?: string;
+  drawCount?: number;
+  fieldConfig?: Record<string, AnkiFieldConfigItem>;
+  visible?: boolean;
+}
+
+/** Live preview of a query: match count + 3 samples + heuristic pre-fill. */
+export async function getAnkiSearchPreview(
+  query: string,
+): Promise<AnkiSearchPreview> {
+  const res = await fetch(
+    `${API_BASE}/anki/search-materials/preview?query=${encodeURIComponent(query)}`,
+    { headers: authHeader() },
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Preview failed (${res.status})`);
+  }
+  return res.json();
+}
+
+/** Create a search material; the backend upserts on the same query. */
+export async function saveAnkiSearchMaterial(
+  payload: AnkiSearchMaterialPayload,
+): Promise<AnkiSearchMaterial> {
+  const res = await fetch(`${API_BASE}/anki/search-materials`, {
+    method: "POST",
+    headers: { ...authHeader(), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Save failed (${res.status})`);
+  }
+  return res.json();
+}
+
+/** Partial update of one search material (title/drawCount/fieldConfig/visible). */
+export async function updateAnkiSearchMaterial(
+  materialId: string,
+  payload: AnkiSearchMaterialPayload,
+): Promise<AnkiSearchMaterial> {
+  const res = await fetch(
+    `${API_BASE}/anki/search-materials/${encodeURIComponent(materialId)}`,
+    {
+      method: "PUT",
+      headers: { ...authHeader(), "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Update failed (${res.status})`);
+  }
+  return res.json();
+}
+
+/** Delete a search material (204). */
+export async function deleteAnkiSearchMaterial(materialId: string): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}/anki/search-materials/${encodeURIComponent(materialId)}`,
+    { method: "DELETE", headers: authHeader() },
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Delete failed (${res.status})`);
+  }
+}
