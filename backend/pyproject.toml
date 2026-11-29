@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.34.0",
+    "httpx>=0.28.0",
     "python-multipart>=0.0.9",
     "anki==26.09.4",
     "beautifulsoup4>=4.12",
@@ -16,7 +17,6 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
-    "httpx>=0.28.0",
 ]
 
 [build-system]
