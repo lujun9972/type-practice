@@ -18,6 +18,17 @@ def get_progress(material_id: str):
 
 @router.put("/api/progress/{material_id}")
 def save_progress(material_id: str, payload: dict):
+    # Dynamic search materials have no progress semantics (ADR 0004:
+    # type-and-throw-away; XP flows through the award endpoint instead).
+    # Reject the legacy flow before any XP is awarded or written.
+    # Unknown ids keep the existing behaviour (save still succeeds).
+    material = get_store().get(material_id)
+    if material is not None and material.get("source") == "anki-search":
+        raise HTTPException(
+            status_code=400,
+            detail="动态搜索素材没有进度记录：完成练习请调用 "
+                   "/api/anki/search-materials/{id}/award 发放 XP",
+        )
     progress = load_progress()
     payload["materialId"] = material_id
 
@@ -33,7 +44,6 @@ def save_progress(material_id: str, payload: dict):
     old_results = old.get("segmentResults", [])
     new_results = payload.get("segmentResults", [])
     old_indices = {r["index"] for r in old_results}
-    material = get_store().get(material_id)
     segments = material.get("segments", []) if material else []
     awarded: list[str] = list(old.get("awardedFingerprints", []))
     total_new_ms = 0

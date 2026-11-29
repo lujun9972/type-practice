@@ -5,6 +5,7 @@ Only the collection is synced — never media.
 """
 from __future__ import annotations
 
+import random
 import re
 import threading
 import uuid
@@ -15,6 +16,7 @@ from app.anki import converter as anki_converter
 from app.anki.gateway import AnkiGatewayError
 from app.deps import (
     get_anki_gateway,
+    get_stats_store,
     get_store,
     load_config,
     load_progress,
@@ -628,3 +630,74 @@ def delete_search_material(material_id: str):
     store = get_store()
     _get_search_material(store, material_id)
     store.delete(material_id)
+
+
+# ── Play a search material (ADR 0004: evaluate live, no progress) ──
+
+# Injectable RNG for the per-session draw: tests seed it via
+# ``_rng.seed(...)`` for deterministic sessions; unseeded it draws from
+# the OS entropy pool.
+_rng = random.Random()
+
+
+@router.get("/search-materials/{material_id}/session")
+def get_search_session(material_id: str):
+    """Evaluate the query live and return one practice session.
+
+    Every open re-runs the stored query against the resident collection
+    copy, draws up to ``drawCount`` notes (fewer when the hit set is
+    smaller, empty when it is gone) and converts them fresh — segments
+    are never stored, so the hit set is never snapshotted. ``segments:
+    []`` is the empty state the child UI renders.
+    """
+    store = get_store()
+    material = _get_search_material(store, material_id)
+    _require_synced()
+    try:
+        notes = get_anki_gateway().search_notes(material["query"])
+    except AnkiGatewayError as e:
+        raise _raise_for_search_error(e) from e
+
+    draw_count = material.get("drawCount", _DEFAULT_DRAW_COUNT)
+    drawn = _rng.sample(notes, min(draw_count, len(notes)))
+    segments = anki_converter.convert_notes(
+        drawn, material.get("fieldConfig") or {}
+    )
+    return {
+        "materialId": material["id"],
+        "title": material["title"],
+        "segments": segments,
+    }
+
+
+@router.post("/search-materials/{material_id}/award")
+def award_search_session(material_id: str, payload: dict):
+    """Award XP + time for one finished dynamic session.
+
+    Dynamic materials have no progress baseline (ADR 0004: type and
+    throw away), so the payload is the *full* session's results — every
+    correctChars is newly earned; no per-segment dedup applies and no
+    progress record is written. All-wrong sessions award 0 XP, not an
+    error.
+    """
+    _get_search_material(get_store(), material_id)
+
+    results = payload.get("segmentResults")
+    if results is None:
+        results = []
+    if not isinstance(results, list):
+        raise HTTPException(
+            status_code=400, detail="segmentResults 必须是数组"
+        )
+
+    total_xp = 0
+    total_ms = 0
+    for result in results:
+        total_xp += result.get("correctChars", 0)
+        total_ms += result.get("timeMs", 0)
+
+    if total_xp > 0:
+        get_stats_store().add_xp(total_xp)
+    if total_ms > 0:
+        get_stats_store().add_time(total_ms // 1000)
+    return {"xpAwarded": max(total_xp, 0), "timeSeconds": max(total_ms // 1000, 0)}

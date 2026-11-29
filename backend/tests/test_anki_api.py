@@ -20,7 +20,7 @@ from app.main import (
     _clear_tokens,
 )
 from app.anki.gateway import AnkiGateway, AnkiGatewayError
-from app.anki.router import _reset_sync_state
+from app.anki.router import _reset_sync_state, _rng
 from app.deps import set_anki_gateway
 from app.stats import StatsStore
 from app.store import MaterialStore
@@ -148,6 +148,7 @@ def _anki_env(tmp_path):
     _set_stats_store(StatsStore(tmp_path / "stats.json"))
     _clear_tokens()
     _reset_sync_state()
+    _rng.seed()  # OS 熵重新播种：一个测试的 seed 不得泄漏到下一个
     yield
     _reset_sync_state()
 
@@ -1738,3 +1739,388 @@ class TestPreviewSearchMaterials:
             "/api/anki/search-materials/preview", headers=_auth_header()
         )
         assert resp.status_code == 422
+
+
+# ── Task 03: dynamic session + no-progress XP awarding ────────────────
+
+_SESSION_FIELD_CONFIG = {
+    "中文句子": {"typingField": "句子", "captionField": "题目"},
+}
+
+
+def _create_session_material(**overrides) -> dict:
+    """Search material with a real field config (segments actually convert)."""
+    overrides.setdefault("fieldConfig", _SESSION_FIELD_CONFIG)
+    return _create_search_material(**overrides)
+
+
+def _session_material(**overrides) -> dict:
+    """Synced gateway + session material (auth-ready, award tests' entry)."""
+    _search_synced_gateway()
+    return _create_session_material(**overrides)
+
+
+def _poem_notes(count: int, first_id: int = 1000) -> list[dict]:
+    """``count`` single-segment notes in 00.古诗词 (noteId = first_id + i).
+
+    One sentence per note → note↔segment is 1:1, so drawn noteIds are
+    directly readable off session segments.
+    """
+    return [
+        {
+            "noteId": first_id + i,
+            "modelName": "中文句子",
+            "fields": {"题目": f"诗{i}", "句子": f"诗句内容{i}。", "拼音注音": ""},
+            "tags": [],
+        }
+        for i in range(count)
+    ]
+
+
+def _get_session(material_id: str):
+    return client.get(
+        f"/api/anki/search-materials/{material_id}/session",
+        headers=_auth_header(),
+    )
+
+
+def _award(material_id: str, segment_results: list[dict]):
+    return client.post(
+        f"/api/anki/search-materials/{material_id}/award",
+        json={"segmentResults": segment_results},
+        headers=_auth_header(),
+    )
+
+
+class TestSearchSessionAuth:
+    """session / award 端点在 admin 保护前缀内（auth.py 未改）。"""
+
+    def test_session_without_token_returns_401(self):
+        _setup_admin_password()
+        assert client.get(
+            "/api/anki/search-materials/x/session"
+        ).status_code == 401
+
+    def test_award_without_token_returns_401(self):
+        _setup_admin_password()
+        resp = client.post(
+            "/api/anki/search-materials/x/award", json={"segmentResults": []}
+        )
+        assert resp.status_code == 401
+
+
+class TestSearchSession:
+    """GET /api/anki/search-materials/{id}/session — live draw + convert."""
+
+    def test_unknown_id_returns_404(self):
+        _search_synced_gateway()
+        assert _get_session("nosuch").status_code == 404
+
+    def test_non_search_material_returns_404(self):
+        _search_synced_gateway()
+        other = client.post(
+            "/api/materials",
+            json={"title": "普通", "tags": "", "content": "内容。"},
+            headers=_auth_header(),
+        ).json()
+        assert _get_session(other["id"]).status_code == 404
+
+    def test_session_before_sync_returns_409(self):
+        _search_synced_gateway()
+        material = _create_session_material()
+        # 素材是持久的，但进程内 synced 标志随重启丢失——孩子打开时
+        # 先要求同步（stale-while-revalidate 是任务 05 的事）。
+        _reset_sync_state()
+        resp = _get_session(material["id"])
+        assert resp.status_code == 409
+        assert "同步" in resp.json()["detail"]
+
+    def test_session_contract_and_converted_segments(self):
+        _search_synced_gateway()
+        material = _create_session_material()  # 3 hits < drawCount 20
+        _rng.seed(2024)
+
+        resp = _get_session(material["id"])
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["materialId"] == material["id"]
+        assert body["title"] == material["title"]
+
+        segments = body["segments"]
+        # 命中不足 drawCount → 取全部命中（101/102/104，各 1 段）。
+        assert sorted({s["noteId"] for s in segments}) == [101, 102, 104]
+
+        # converter 产物：caption / pinyinMap / noteId / fingerprint 保留。
+        by_note = {s["noteId"]: s for s in segments}
+        assert by_note[101]["caption"] == "静夜思"
+        assert by_note[101]["pinyinMap"]["明"] == "míng yuè"
+        assert all(len(s["fingerprint"]) == 64 for s in segments)
+        # 103（英语单词卡）不在命中集内。
+        assert 103 not in by_note
+
+        # 临时求值不落库：store 里没有 segments，也没有 progress 记录。
+        stored = client.get(
+            "/api/anki/search-materials?includeHidden=true",
+            headers=_auth_header(),
+        ).json()
+        assert "segments" not in stored[0]
+        assert client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        ).status_code == 404
+
+    def test_session_re_evaluates_live_query_each_open(self):
+        # ADR 0004 核心语义：每次打开重新求值——上游命中集收缩，卷子跟着缩
+        # （is:new「打完即缩」的机制基础）。
+        gateway = _search_synced_gateway()
+        material = _create_session_material()
+        gateway.notes = _search_notes()[:1]  # 上游只剩 101
+
+        _rng.seed(1)
+        body = _get_session(material["id"]).json()
+        assert [s["noteId"] for s in body["segments"]] == [101]
+
+    def test_zero_hits_returns_200_with_empty_segments(self):
+        gateway = _search_synced_gateway()
+        material = _create_session_material()
+        gateway.notes = []  # 上游命中集清空（如 is:new 全部学完）
+
+        resp = _get_session(material["id"])
+        assert resp.status_code == 200
+        assert resp.json()["segments"] == []
+
+    def test_draw_count_limits_taken_notes(self):
+        notes = _poem_notes(10)
+        _search_synced_gateway(
+            notes=notes,
+            note_decks={n["noteId"]: "00.古诗词" for n in notes},
+        )
+        material = _create_session_material(drawCount=3)
+        _rng.seed(7)
+
+        body = _get_session(material["id"]).json()
+        segments = body["segments"]
+        assert len(segments) == 3  # 数量 = min(drawCount, 命中)
+        drawn_ids = {s["noteId"] for s in segments}
+        assert len(drawn_ids) == 3  # 不重复抽同一张
+        assert drawn_ids <= set(range(1000, 1010))  # 全部 ∈ 命中集
+
+    def test_same_seed_yields_identical_session(self):
+        notes = _poem_notes(10)
+        _search_synced_gateway(
+            notes=notes,
+            note_decks={n["noteId"]: "00.古诗词" for n in notes},
+        )
+        material = _create_session_material(drawCount=3)
+
+        _rng.seed(99)
+        first = _get_session(material["id"]).json()
+        _rng.seed(99)
+        second = _get_session(material["id"]).json()
+        assert first == second
+
+    def test_draw_varies_across_runs_and_stays_in_hit_set(self):
+        # 统计断言：多次运行，每次数量正确且 ∈ 命中集；seed 多样 →
+        # 抽取组合多样（C(10,3)=120 种，10 个不同 seed 全同的概率 ~1e-17）。
+        notes = _poem_notes(10)
+        _search_synced_gateway(
+            notes=notes,
+            note_decks={n["noteId"]: "00.古诗词" for n in notes},
+        )
+        material = _create_session_material(drawCount=3)
+
+        combos: set[frozenset] = set()
+        for seed in range(10):
+            _rng.seed(seed)
+            segments = _get_session(material["id"]).json()["segments"]
+            assert len(segments) == 3
+            ids = frozenset(s["noteId"] for s in segments)
+            assert ids <= frozenset(range(1000, 1010))
+            combos.add(ids)
+        assert len(combos) >= 2
+
+
+class TestSearchAward:
+    """POST /api/anki/search-materials/{id}/award — XP + time, no progress."""
+
+    def test_unknown_id_returns_404(self):
+        _search_synced_gateway()
+        assert _award("nosuch", []).status_code == 404
+
+    def test_award_sums_correct_chars_and_time(self):
+        material = _session_material()
+        resp = _award(
+            material["id"],
+            [
+                {"correctChars": 10, "timeMs": 3000},
+                {"correctChars": 5, "timeMs": 1500},
+            ],
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {"xpAwarded": 15, "timeSeconds": 4}  # 4500ms
+
+        stats = client.get("/api/stats").json()
+        assert stats["totalXp"] == 15
+        assert stats["todayTimeEarned"] == 4
+
+    def test_award_counts_into_xp_daily_goal(self):
+        material = _session_material()
+        client.post("/api/stats/daily-goal", json={"difficulty": "easy"})  # 80 XP
+
+        _award(material["id"], [{"correctChars": 30, "timeMs": 0}])
+        stats = client.get("/api/stats").json()
+        assert stats["todayEarned"] == 30
+        assert stats["todayCompleted"] is False
+
+        _award(material["id"], [{"correctChars": 50, "timeMs": 0}])
+        stats = client.get("/api/stats").json()
+        assert stats["todayEarned"] == 80
+        assert stats["todayCompleted"] is True
+
+    def test_award_counts_into_time_daily_goal(self):
+        material = _session_material()
+        client.post(
+            "/api/stats/daily-goal",
+            json={"difficulty": "easy", "goal_type": "time"},  # 300s
+        )
+
+        _award(material["id"], [{"correctChars": 0, "timeMs": 120000}])
+        stats = client.get("/api/stats").json()
+        assert stats["todayEarned"] == 120
+        assert stats["todayTimeEarned"] == 120
+
+    def test_award_all_wrong_session_returns_200_with_zero_xp(self):
+        # 全错会话：发 0 XP 不报错，time 照计。
+        material = _session_material()
+        resp = _award(material["id"], [{"correctChars": 0, "timeMs": 2000}])
+        assert resp.status_code == 200
+        assert resp.json() == {"xpAwarded": 0, "timeSeconds": 2}
+
+        stats = client.get("/api/stats").json()
+        assert stats["totalXp"] == 0
+        assert stats["todayTimeEarned"] == 2
+
+    def test_award_missing_fields_default_to_zero(self):
+        material = _session_material()
+        resp = _award(material["id"], [{"correctChars": 7}, {}])
+        assert resp.status_code == 200
+        assert resp.json() == {"xpAwarded": 7, "timeSeconds": 0}
+
+    def test_award_empty_results_is_a_noop(self):
+        material = _session_material()
+        resp = _award(material["id"], [])
+        assert resp.status_code == 200
+        assert resp.json() == {"xpAwarded": 0, "timeSeconds": 0}
+        stats = client.get("/api/stats").json()
+        assert stats["totalXp"] == 0
+        assert stats["todayTimeEarned"] == 0
+
+    def test_award_never_writes_progress(self):
+        material = _session_material()
+        assert _award(material["id"], [{"correctChars": 9, "timeMs": 1000}]).status_code == 200
+
+        assert client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        ).status_code == 404
+        # 进度文件本身也保持无记录（不写任何 Progress）。
+        from app.deps import load_progress
+        assert load_progress() == {}
+
+    def test_non_search_material_progress_flow_unaffected(self):
+        # 回归保护：前置检查只拦 anki-search，普通素材照常 PUT + 发 XP。
+        _setup_admin_password()
+        client.post(
+            "/api/materials",
+            json={"title": "普通", "tags": "", "content": "内容。很好。"},
+            headers=_auth_header(),
+        )
+        material = client.get("/api/materials").json()[0]
+        resp = client.put(
+            f"/api/progress/{material['id']}",
+            json={
+                "segmentResults": [
+                    {"index": 0, "accuracy": 1.0, "timeMs": 1000, "correctChars": 2}
+                ],
+                "currentSegmentIndex": 1,
+                "completedSegments": [0],
+                "isComplete": False,
+            },
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 200
+        assert client.get("/api/stats").json()["totalXp"] == 2
+
+
+class TestPutProgressRejectedForSearchMaterials:
+    """PUT /api/progress/{动态id} → 400（防前端误用现有流程）。"""
+
+    def _put(self, material_id):
+        return client.put(
+            f"/api/progress/{material_id}",
+            json={
+                "segmentResults": [
+                    {"index": 0, "accuracy": 1.0, "timeMs": 1000, "correctChars": 99}
+                ],
+                "currentSegmentIndex": 1,
+                "completedSegments": [0],
+                "isComplete": False,
+            },
+            headers=_auth_header(),
+        )
+
+    def test_put_on_search_material_returns_400_with_guidance(self):
+        material = _session_material()
+        resp = self._put(material["id"])
+        assert resp.status_code == 400
+        assert "award" in resp.json()["detail"]
+
+        # 拦截发生在任何 XP 发放/写库之前。
+        assert client.get("/api/stats").json()["totalXp"] == 0
+        assert client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        ).status_code == 404
+
+    def test_put_without_token_returns_401(self):
+        _setup_admin_password()
+        assert client.put("/api/progress/whatever", json={}).status_code == 401
+
+    def test_put_unknown_material_keeps_existing_semantics(self):
+        # material 不存在维持现状（已删除素材的旧进度仍可保存），不误伤。
+        _setup_admin_password()
+        resp = client.put(
+            "/api/progress/ghost-id", json={"segmentResults": []},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 200
+
+
+class TestSearchMaterialFullFlow:
+    """创建 → session(seed 固定) → award → XP 增长 + 无 progress 记录。"""
+
+    def test_create_session_award_flow(self):
+        notes = _poem_notes(10)
+        _search_synced_gateway(
+            notes=notes,
+            note_decks={n["noteId"]: "00.古诗词" for n in notes},
+        )
+        material = _create_session_material(drawCount=2)
+
+        _rng.seed(42)
+        session = _get_session(material["id"]).json()
+        assert 1 <= len(session["segments"]) <= 2
+
+        results = [
+            {"correctChars": len(s["content"]), "timeMs": 2500}
+            for s in session["segments"]
+        ]
+        award = _award(material["id"], results)
+        assert award.status_code == 200
+
+        expected_xp = sum(r["correctChars"] for r in results)
+        stats = client.get("/api/stats").json()
+        assert stats["totalXp"] == expected_xp
+        assert stats["totalXp"] == award.json()["xpAwarded"]
+        assert stats["todayTimeEarned"] == sum(r["timeMs"] for r in results) // 1000
+
+        assert client.get(
+            f"/api/progress/{material['id']}", headers=_auth_header()
+        ).status_code == 404
