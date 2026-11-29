@@ -62,7 +62,7 @@ _CHILD_EXEMPT = (
 
 
 async def auth_middleware(request: Request, call_next):
-    from starlette.responses import JSONResponse
+    from fastapi.responses import JSONResponse
 
     path = request.url.path
     method = request.method

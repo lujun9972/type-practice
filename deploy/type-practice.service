@@ -1,0 +1,40 @@
+# Type Practice — systemd user service 样板
+#
+# 安装（部署机）：
+#   cp deploy/type-practice.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now type-practice
+#
+# 前置条件：
+#   1. frontend 已 build（npm run build --prefix frontend，产物 frontend/dist 由后端 serve）
+#   2. backend/.venv 存在（uvicorn 从 venv 取，含 anki==26.09.4 锁定基准）
+#   3. 不登录也常驻：sudo loginctl enable-linger $USER
+#
+# 两个坑：
+#   - 端口 8000 与 dev.sh 互斥，二者只能跑一个，启动前先 ./dev.sh stop
+#   - token 存服务端内存，service 重启后浏览器需重新登录（孩子端豁免不受影响）
+#
+# 排障：日志走文件而非 journal（目标机 user journal 可能未持久化）：
+#   tail -f ~/github/type-practice/run/app.log
+
+[Unit]
+Description=Type Practice — FastAPI backend serving the built frontend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/github/type-practice/backend
+ExecStartPre=/usr/bin/mkdir -p %h/github/type-practice/run
+ExecStart=%h/github/type-practice/backend/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+StandardOutput=append:%h/github/type-practice/run/app.log
+StandardError=append:%h/github/type-practice/run/app.log
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=default.target

@@ -9,6 +9,9 @@ ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BACKEND_PYTHON="$ROOT_DIR/backend/.venv/bin/python"
 [ -x "$BACKEND_PYTHON" ] || BACKEND_PYTHON=python
 
+echo "── backend import-parity ──"
+(cd "$ROOT_DIR/backend" && "$BACKEND_PYTHON" scripts/check_imports.py)
+
 echo "── backend pytest ──"
 (cd "$ROOT_DIR/backend" && "$BACKEND_PYTHON" -m pytest -q)
 

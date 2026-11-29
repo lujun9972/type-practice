@@ -20,7 +20,7 @@ Single-context layout: CONTEXT.md + docs/adr/ at repo root. See `docs/agents/dom
 
 ### Frontend ↔ Backend 配置同步
 
-- `backend/app/main.py` 的 `ConfigUpdate` Pydantic model 和 `CONFIG_DEFAULTS` 必须与前端 `AppConfig` 接口保持一致
+- `backend/app/materials.py` 的 `ConfigUpdate` Pydantic model 和 `backend/app/deps.py` 的 `CONFIG_DEFAULTS` 必须与前端 `AppConfig` 接口保持一致
 - 新增配置字段时三处都要改：`ConfigUpdate` model、`CONFIG_DEFAULTS`、前端 `AppConfig` interface
 - 遗漏 `ConfigUpdate` 会导致 Pydantic 静默丢弃字段，前端配置丢失但不报错
 
