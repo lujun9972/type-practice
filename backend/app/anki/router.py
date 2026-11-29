@@ -386,6 +386,24 @@ def _collection_mtime() -> float | None:
         return None
 
 
+def _require_readable_collection() -> None:
+    """Session gate: sync flag OR resident disk copy proves readability.
+
+    Process-local ``_sync_succeeded`` is lost on every restart, but the
+    persistent copy survives it — reads (and SWR) must keep working
+    (PRD US-13/14; the real gateway reopens the copy lazily for reads).
+    Either signal is enough: the flag (this process really synced —
+    also the fakes' only signal, they have no disk copy), or the copy
+    itself (mtime probe). Neither → 409, same as before.
+
+    Admin endpoints keep ``_require_synced``: saving/previewing means
+    the parent has live AnkiWeb access, which a stale disk copy does
+    not prove.
+    """
+    if _collection_mtime() is None and not _sync_succeeded:
+        raise HTTPException(status_code=409, detail="尚未同步，请先点击“立即同步”")
+
+
 def _maybe_swr_revalidate() -> None:
     """Kick off a background sync when the collection copy is stale.
 
@@ -417,11 +435,13 @@ def get_search_session(material_id: str):
     copy, draws up to ``drawCount`` notes (fewer when the hit set is
     smaller, empty when it is gone) and converts them fresh — segments
     are never stored, so the hit set is never snapshotted. ``segments:
-    []`` is the empty state the child UI renders.
+    []`` is the empty state the child UI renders. Restart-safe: the gate
+    accepts either the process-local sync flag or the on-disk copy
+    (which survives restarts).
     """
     store = get_store()
     material = _get_search_material(store, material_id)
-    _require_synced()
+    _require_readable_collection()
     _maybe_swr_revalidate()
     try:
         notes = get_anki_gateway().search_notes(material["query"])

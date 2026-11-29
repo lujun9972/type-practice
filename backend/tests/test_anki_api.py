@@ -1137,8 +1137,9 @@ class TestSearchSession:
     def test_session_before_sync_returns_409(self):
         _search_synced_gateway()
         material = _create_session_material()
-        # 素材是持久的，但进程内 synced 标志随重启丢失——孩子打开时
-        # 先要求同步（stale-while-revalidate 是任务 05 的事）。
+        # fake 网关没有磁盘副本（_collection_mtime() → None）→ session
+        # 仍 409；真实网关的副本在磁盘上时，重启后照常放行（见
+        # TestSearchSessionAfterRestart）。
         _reset_sync_state()
         resp = _get_session(material["id"])
         assert resp.status_code == 409
@@ -1537,3 +1538,135 @@ class TestSearchSessionSwr:
 
         gateway = RealAnkiGateway(collection_path=tmp_path / "collection.anki2")
         assert gateway.collection_path == tmp_path / "collection.anki2"
+
+
+# ── F3 fix: session reads survive a backend restart (lazy reopen) ─────
+
+
+class TestSearchSessionAfterRestart:
+    """进程重启后孩子端动态素材不再硬阻断（PRD US-13/14）。
+
+    缺陷背景：session 端点用进程内 ``_sync_succeeded`` 放行，重启即
+    False → 409，磁盘上的常驻副本（55MB）孩子读不了，SWR 也永远没
+    机会触发。修复：session 放行条件改为「磁盘常驻副本存在」（复用
+    ``_collection_mtime`` 探针），真实网关惰性从磁盘重开 collection
+    供只读。家长侧 CRUD/preview 的 ``_require_synced``（保存/预览前
+    要求真正同步过）保持不变。
+    """
+
+    def _restart_scenario(self, tmp_path, monkeypatch):
+        """素材已创建（家长此前同步过）→ 模拟进程重启：
+        清进程内同步标志，换 fresh RealAnkiGateway（内存无 collection，
+        等价于 deps 惰性构造的新实例）。
+        """
+        from app.anki import real
+
+        material = _session_material()
+        monkeypatch.setattr(
+            "app.deps._anki_gateway_instance",
+            real.RealAnkiGateway(collection_path=tmp_path / "collection.anki2"),
+        )
+        _reset_sync_state()
+        return material
+
+    def test_fresh_gateway_with_resident_copy_serves_session(
+        self, tmp_path, monkeypatch
+    ):
+        opened_paths: list[str] = []
+
+        def factory(path):
+            opened_paths.append(path)
+            return _FakeSearchCollection(
+                notes=[_FakeNote(201, 1, {"句子": "一"})],
+                find_results=[201],
+            )
+
+        _install_fake_anki_collection(monkeypatch, factory)
+        # 常驻副本存在（上次进程 sync 留下）——内容无所谓，fake 不读。
+        collection_path = tmp_path / "collection.anki2"
+        collection_path.write_bytes(b"fake collection bytes")
+
+        material = self._restart_scenario(tmp_path, monkeypatch)
+
+        resp = _get_session(material["id"])
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["materialId"] == material["id"]
+        assert [s["noteId"] for s in body["segments"]] == [201]
+        # 惰性重开确实发生在磁盘副本路径上。
+        assert opened_paths == [str(collection_path)]
+
+    def test_repeat_reads_reopen_collection_only_once(
+        self, tmp_path, monkeypatch
+    ):
+        opened_paths: list[str] = []
+
+        def factory(path):
+            opened_paths.append(path)
+            return _FakeSearchCollection(
+                notes=[_FakeNote(201, 1, {"句子": "一"})],
+                find_results=[201],
+            )
+
+        _install_fake_anki_collection(monkeypatch, factory)
+        collection_path = tmp_path / "collection.anki2"
+        collection_path.write_bytes(b"fake collection bytes")
+
+        material = self._restart_scenario(tmp_path, monkeypatch)
+
+        assert _get_session(material["id"]).status_code == 200
+        assert _get_session(material["id"]).status_code == 200
+        # 重开结果已缓存：第二次读不再重复打开。
+        assert opened_paths == [str(collection_path)]
+
+    def test_missing_copy_still_returns_409(self, tmp_path, monkeypatch):
+        material = self._restart_scenario(tmp_path, monkeypatch)
+        # 副本不存在（从未同步过 / 数据目录被清）→ 维持 409。
+        assert not (tmp_path / "collection.anki2").exists()
+        resp = _get_session(material["id"])
+        assert resp.status_code == 409
+        assert "同步" in resp.json()["detail"]
+
+    def test_corrupt_copy_returns_409_not_500(self, tmp_path, monkeypatch):
+        def factory(path):
+            # 模拟文件损坏：Collection 打开即抛。
+            raise RuntimeError("file is not a database")
+
+        _install_fake_anki_collection(monkeypatch, factory)
+        (tmp_path / "collection.anki2").write_bytes(b"corrupted")
+
+        material = self._restart_scenario(tmp_path, monkeypatch)
+
+        resp = _get_session(material["id"])
+        assert resp.status_code == 409
+        assert "副本" in resp.json()["detail"]
+
+    def test_admin_crud_still_requires_sync_after_restart(
+        self, tmp_path, monkeypatch
+    ):
+        _install_fake_anki_collection(
+            monkeypatch,
+            lambda path: _FakeSearchCollection(
+                notes=[_FakeNote(201, 1, {"句子": "一"})], find_results=[201]
+            ),
+        )
+        (tmp_path / "collection.anki2").write_bytes(b"fake collection bytes")
+
+        material = self._restart_scenario(tmp_path, monkeypatch)
+
+        # 家长侧语义不变：即使磁盘副本在手，保存/preview 仍要求进程内
+        # 真正同步过（读副本 ≠ 有凭据可达 AnkiWeb）。
+        resp = client.post(
+            "/api/anki/search-materials",
+            json={"query": "deck:00.古诗词"},
+            headers=_auth_header(),
+        )
+        assert resp.status_code == 409
+        preview = client.get(
+            "/api/anki/search-materials/preview",
+            params={"query": "deck:00.古诗词"},
+            headers=_auth_header(),
+        )
+        assert preview.status_code == 409
+        # 素材本身是持久的，重启前创建的不受影响。
+        assert material["id"]

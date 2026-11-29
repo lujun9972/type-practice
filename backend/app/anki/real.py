@@ -13,8 +13,11 @@ still boots (and tests still run with fakes) on machines without it.
 Collection sync only — ``sync_media`` is always False.
 
 The local collection cache is **persistent**: it lives under
-``backend/data/anki/collection.anki2`` and survives restarts, so reads
-(``search_notes`` / stale-while-revalidate) work between syncs.
+``backend/data/anki/collection.anki2`` and survives restarts. Reads
+(``search_notes`` / ``list_decks`` / stale-while-revalidate) lazily
+reopen it from disk when the in-memory handle is gone (fresh process),
+so they keep working between syncs *and* across restarts; writes
+(syncing with AnkiWeb) still require ``login_and_sync``.
 """
 from __future__ import annotations
 
@@ -139,8 +142,41 @@ class RealAnkiGateway(AnkiGateway):
 
     def _require_collection(self):
         if self._col is None:
-            raise AnkiGatewayError("尚未同步，没有可用的 collection")
+            self._col = self._reopen_collection_for_reads()
         return self._col
+
+    def _reopen_collection_for_reads(self):
+        """Lazily reopen the resident disk copy after a process restart.
+
+        ``_col`` lives only in memory; the collection file itself
+        persists at ``collection_path``, so a fresh process can serve
+        reads (search_notes / list_decks / stale-while-revalidate) from
+        it without a sync. Without this, every restart hard-blocked all
+        dynamic materials with 409 until a parent re-synced by hand.
+
+        Opening semantics (anki==26.09.4): ``Collection(path)`` derives
+        the media dir/db from the collection path and opens the SQLite
+        file via the Rust backend — creating an *empty* collection when
+        the file is missing, hence the existence check above. Reopen
+        failure (corrupt file, missing anki lib) is not cached: the
+        next read retries and surfaces the same clear error. The ADR
+        0003 lockstep guard stays in login_and_sync — it guards the
+        AnkiWeb sync protocol, which a read-only reopen never touches.
+        """
+        if not self._collection_path.exists():
+            raise AnkiGatewayError("尚未同步，没有可用的 collection")
+        try:
+            from anki.collection import Collection
+        except ImportError as e:
+            raise AnkiGatewayError(
+                "anki 库未安装（需要 anki==26.09.4）"
+            ) from e
+        try:
+            return Collection(str(self._collection_path))
+        except Exception as e:
+            raise AnkiGatewayError(
+                f"打开本地 collection 副本失败（可能损坏）：{e}"
+            ) from e
 
     @staticmethod
     def _read_notes(col, nids) -> list[dict]:
